@@ -21,6 +21,7 @@ const MARKETING_PATH_PREFIXES = [
 
 const APP_PATH_PREFIXES = [
   "/dashboard",
+  "/portal",
   "/customers",
   "/machines",
   "/jobs",

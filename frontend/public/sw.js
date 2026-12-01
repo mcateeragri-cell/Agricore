@@ -1,4 +1,4 @@
-const CACHE = "agricore-shell-v2";
+const CACHE = "agricore-shell-v3";
 const SHELL = [
   "/technician",
   "/manifest.webmanifest",
@@ -34,7 +34,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/") || url.pathname === "/portal" || url.pathname.startsWith("/portal/")) {
     return;
   }
 

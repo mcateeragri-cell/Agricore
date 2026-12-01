@@ -13,6 +13,7 @@ export async function GET(request:NextRequest){
  if(error)return NextResponse.json({error:"Unable to load events"},{status:500});
  let sent=0,failed=0;
  for(const event of events??[]){
+  if(event.category==="customer_request") continue; // Until recipient permissions can be verified for scheduled delivery.
   const {data:members}=await admin.from("company_member_roles").select("user_id,role").eq("company_id",event.company_id).in("role",["company_admin","administrator","service_manager","office"]);
   const {data:active}=await admin.from("company_members").select("user_id").eq("company_id",event.company_id).eq("is_active",true);
   const activeIds=new Set((active??[]).map(m=>m.user_id));

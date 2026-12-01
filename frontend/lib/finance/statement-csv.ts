@@ -1,0 +1,20 @@
+// Shared parser: preview and import use identical validation.
+export function parseStatement(csv:string,currency='GBP') {
+ if(csv.length>2_000_000) throw new Error('CSV exceeds 2 MB.');
+ const first=csv.replace(/^\uFEFF/,'').split(/\r?\n/)[0];
+ const delimiter=first.includes('\t')?'\t':first.includes(';')&&!first.includes(',')?';':',';
+ const rows:string[][]=[];let row:string[]=[],field='',quoted=false;
+ for(let i=0;i<csv.length;i++){const c=csv[i];if(c==='"'){if(quoted&&csv[i+1]==='"'){field+='"';i++;}else quoted=!quoted;}else if(c===delimiter&&!quoted){row.push(field);field='';}else if((c==='\r'||c==='\n')&&!quoted){if(c==='\r'&&csv[i+1]==='\n')i++;row.push(field);if(row.some(v=>v.trim()))rows.push(row);row=[];field='';}else field+=c;}
+ if(quoted)throw new Error('Unclosed quoted CSV field.');row.push(field);if(row.some(v=>v.trim()))rows.push(row);
+ if(rows.length<2||rows.length>5001)throw new Error('Provide a header and 1–5000 transactions.');
+ const h=rows[0].map(v=>v.toLowerCase().replace(/[^a-z0-9]/g,''));const col=(...names:string[])=>h.findIndex(v=>names.includes(v));
+ const d=col('date','transactiondate','valuedate','bookingdate','completeddate','postingdate'),a=col('amount','transactionamount','amountgbp','amounteur'),de=col('debit','moneyout','withdrawal','debitamount','paidout'),cr=col('credit','moneyin','deposit','creditamount','paidin'),desc=col('description','details','narrative','merchant','transactiondescription'),ref=col('reference','ref','transactionreference','paymentreference'),bal=col('balance','runningbalance'),id=col('id','transactionid','externalid'),cur=col('currency','currencycode'),state=col('state','status');
+ if(d<0||(a<0&&de<0&&cr<0))throw new Error('Unrecognised columns: Date and Amount or Debit/Credit required.');
+ if((h[a]==='amountgbp'&&currency!=='GBP')||(h[a]==='amounteur'&&currency!=='EUR'))throw new Error('Statement currency does not match bank account.');
+ function money(s:string,blank=false){s=s.trim();if(!s)return blank?0:NaN;s=s.replace(/[£€\s]/g,'');if(/^\(.*\)$/.test(s))s='-'+s.slice(1,-1);if(!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(s))return NaN;const n=Number(s.replace(/,/g,''));return Number.isSafeInteger(Math.round(n*100))?Math.round(n*100)/100:NaN;}
+ function date(s:string){s=s.trim();const m=s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);if(m)s=`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`;else if(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(s))s=s.slice(0,10);if(!/^\d{4}-\d{2}-\d{2}$/.test(s))return '';const dt=new Date(s+'T00:00:00Z');return Number.isFinite(dt.getTime())&&dt.toISOString().slice(0,10)===s?s:'';}
+ const valid=[];const errors:{row:number;reason:string}[]=[];const seen=new Set<string>();let duplicates=0;
+ for(let i=1;i<rows.length;i++){const r=rows[i],get=(j:number)=>r[j]?.trim()??'';const transaction_date=date(get(d));const debit=money(get(de),true),credit=money(get(cr),true);const amount=a>=0?money(get(a)):credit-debit;const running_balance=get(bal)?money(get(bal)):null;let reason='';if(r.length!==h.length)reason='Column count mismatch';else if(!transaction_date)reason='Invalid date';else if(!Number.isFinite(amount)||amount===0||(a<0&&(debit<0||credit<0||(debit>0&&credit>0))))reason='Invalid amount';else if(running_balance!==null&&!Number.isFinite(running_balance))reason='Invalid balance';else if(cur>=0&&get(cur).toUpperCase()!==currency)reason='Currency mismatch';else if(state>=0&&!['completed','booked','posted','settled'].includes(get(state).toLowerCase()))reason='Transaction not confirmed';if(reason){errors.push({row:i+1,reason});continue;}
+ const description=get(desc),reference=get(ref);const external_id=get(id)||`${transaction_date}|${amount.toFixed(2)}|${description}|${reference}`;if(seen.has(external_id)){duplicates++;continue;}seen.add(external_id);valid.push({transaction_date,transaction_type:amount>0?'credit':'debit',amount,running_balance,description:description||null,reference:reference||null,external_id});}
+ return {valid,errors,duplicates};
+}

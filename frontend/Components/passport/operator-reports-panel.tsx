@@ -1,6 +1,6 @@
 "use client";
 import {useState} from "react";
-type Report={id:string;kind:string;operator_name:string;hours:number|null;description:string|null;severity:string|null;status:string;created_at:string;checks:Record<string,string>|null};
+type Report={id:string;kind:string;operator_name:string;hours:number|null;description:string|null;severity:string|null;status:string;created_at:string;created_job_id:string|null;checks:Record<string,string>|null};
 export default function OperatorReportsPanel({machineId}:{machineId:string}){
  const [reports,setReports]=useState<Report[]>([]),[error,setError]=useState(""),[busy,setBusy]=useState(false);
  async function load(){setBusy(true);setError("");try{const r=await fetch(`/api/operator-logbook/reports?machineId=${encodeURIComponent(machineId)}`,{cache:"no-store"});const j=await r.json();if(!r.ok)throw Error(j.error||"Unable to load");setReports(j.reports||[]);}catch(e){setError(e instanceof Error?e.message:"Unable to load")}finally{setBusy(false)}}

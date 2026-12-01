@@ -22,7 +22,7 @@ export async function GET() {
   const reads = ids.length ? await admin.from("agricore_notification_reads").select("event_id").eq("user_id", auth.userId).in("event_id", ids) : { data: [], error: null };
   if (reads.error) return NextResponse.json({ error: "Unable to load notification state" }, { status: 500 });
   const seen = new Set((reads.data ?? []).map(r => r.event_id));
-  return NextResponse.json({ notifications: shown.map(e => ({ ...e, read: seen.has(e.id), href: e.category === "website_enquiry" ? `/enquiries?notification=${e.source_id}` : `/operator-reports/${e.source_id}` })), unread: shown.filter(e => !seen.has(e.id)).length }, { headers: noCache });
+  return NextResponse.json({ notifications: shown.map(e => ({ ...e, read: seen.has(e.id), href: e.category === "customer_request" ? "/jobs/requests" : e.category === "quote_response" ? "/quotes" : e.category === "website_enquiry" ? `/enquiries?notification=${e.source_id}` : `/operator-reports/${e.source_id}` })), unread: shown.filter(e => !seen.has(e.id)).length }, { headers: noCache });
 }
 export async function PATCH(request: NextRequest) {
   const auth = await getAuthenticatedUserContext();

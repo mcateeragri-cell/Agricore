@@ -12,7 +12,7 @@ export async function GET(req:NextRequest){
  let allowed=!!owned.data;
  if(!allowed){const assignment=await admin.from("machine_company_assignments").select("id").eq("machine_id",machineId).eq("assigned_company_id",ctx.companyId).eq("enabled",true).eq("can_view_operator_reports",true).maybeSingle();allowed=!!assignment.data;}
  if(!allowed)return bad("Machine not available to your company",403);
- const result=await admin.from("machine_operator_submissions").select("id,kind,operator_name,hours,checks,description,severity,status,created_at").eq("machine_id",machineId).order("created_at",{ascending:false}).limit(100);
+ const result=await admin.from("machine_operator_submissions").select("id,kind,operator_name,hours,checks,description,severity,status,created_at,created_job_id").eq("machine_id",machineId).order("created_at",{ascending:false}).limit(100);
  if(result.error)return bad("Unable to load reports",500);
  return NextResponse.json({reports:result.data??[]},{headers:{"Cache-Control":"no-store"}});
 }

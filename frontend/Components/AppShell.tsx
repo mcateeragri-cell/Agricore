@@ -50,6 +50,7 @@ const shelllessRoutes = [
   "/network",
   "/onboarding",
   "/passport",
+  "/portal",
   "/pricing",
   "/privacy",
   "/reset-password",

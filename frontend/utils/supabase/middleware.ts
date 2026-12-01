@@ -14,6 +14,7 @@ const PUBLIC_ROUTE_PREFIXES = [
   "/terms",
   "/network",
   "/passport",
+  "/portal",
   "/login",
   "/signup",
   "/forgot-password",

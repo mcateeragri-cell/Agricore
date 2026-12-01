@@ -48,7 +48,7 @@ export async function POST(request: NextRequest) {
 
   const auth = await getAuthenticatedUserContext();
   if (!auth) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  if (!allowed(auth)) return NextResponse.json({ error: "Finance management permission is required." }, { status: 403 });
+  if (!(canManageCompany(auth) || auth.permissions.includes("finance.manage"))) return NextResponse.json({ error: "Finance management permission is required." }, { status: 403 });
 
   const body = await request.json().catch(() => ({}));
   const financeAccountId = String(body.finance_account_id ?? "").trim();
@@ -56,6 +56,8 @@ export async function POST(request: NextRequest) {
   if (!financeAccountId || !name) return NextResponse.json({ error: "Name and linked finance account are required." }, { status: 400 });
 
   const admin = createSupabaseAdmin();
+  const linked = await admin.from("finance_accounts").select("id").eq("id",financeAccountId).eq("company_id",auth.companyId).eq("account_type","asset").eq("active",true).maybeSingle();
+  if(linked.error||!linked.data)return NextResponse.json({error:"Invalid linked finance account."},{status:400});
   const { data, error } = await admin.from("finance_bank_accounts").insert({
     company_id: auth.companyId,
     finance_account_id: financeAccountId,

@@ -13,6 +13,7 @@ import Button from "../../../Components/ui/Button";
 import Card from "../../../Components/ui/Card";
 import { useNavigationUser } from "../../../Components/navigation/use-navigation-user";
 import { canViewFinancialInformation } from "../../../Components/navigation/navigation-types";
+import PortalAccess from "@/Components/customer-portal/PortalAccess";
 import CustomerIntelligencePanel from "./CustomerIntelligencePanel";
 
 type Customer = {
@@ -502,6 +503,7 @@ export default function CustomerProfilePage() {
         </div>
       </div>
 
+      {!isLoadingUser && canEditCustomer && <PortalAccess key={customerId} customerId={customerId} />}
       <section className="grid gap-6 xl:grid-cols-3">
         <Card className="p-6 xl:col-span-2">
           <h2 className="text-lg font-bold">

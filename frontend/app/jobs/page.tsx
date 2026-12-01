@@ -371,6 +371,7 @@ function JobsPageContent() {
               </div>
             </div>
 
+            <Link href="/jobs/requests" className="rounded-xl border px-5 py-3 font-semibold">Customer requests</Link>
             <Link
               href="/jobs/new"
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#103d2e] px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#0c3024]"
