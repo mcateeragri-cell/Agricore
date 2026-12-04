@@ -14,6 +14,7 @@ import MobileBottomNav from "./navigation/mobile-bottom-nav";
 import MobileDrawer from "./navigation/mobile-drawer";
 import MobileTopBar from "./navigation/mobile-top-bar";
 import SubscriptionAccessGate from "./platform/subscription-access-gate";
+import AssistantWidget from "./assistant/AssistantWidget";
 import ModuleAccessGate from "./platform/module-access-gate";
 import CompanyThemeProvider from "./theme/company-theme-provider";
 import GlobalSearch from "./search/global-search";
@@ -148,7 +149,8 @@ export default function AppShell({
               <ModuleAccessGate pathname={pathname} enabledFeatures={userState.enabledFeatures} loading={loading}>
                 {children}
               </ModuleAccessGate>
-            </SubscriptionAccessGate>
+              <AssistantWidget key={userState.activeCompany?.id ?? "none"} companyId={userState.activeCompany?.id} />
+              </SubscriptionAccessGate>
           </MfaAccessGate>
         </main>
       </div>
