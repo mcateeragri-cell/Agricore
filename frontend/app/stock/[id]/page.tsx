@@ -26,6 +26,8 @@ type StockFormState = {
   location: string;
   barcode: string;
   notes: string;
+  online_enabled: boolean;
+  online_price: string;
   active: boolean;
 };
 
@@ -42,6 +44,8 @@ const emptyForm: StockFormState = {
   location: "",
   barcode: "",
   notes: "",
+  online_enabled: false,
+  online_price: "",
   active: true,
 };
 
@@ -139,6 +143,8 @@ export default function StockItemPage() {
       location: stringValue(data.location),
       barcode: stringValue(data.barcode),
       notes: stringValue(data.notes),
+      online_enabled: Boolean(data.online_enabled),
+      online_price: stringValue(data.online_price),
       active: Boolean(data.active),
     });
 
@@ -223,6 +229,8 @@ export default function StockItemPage() {
         location: textOrNull(form.location),
         barcode: textOrNull(form.barcode),
         notes: textOrNull(form.notes),
+        online_enabled: form.online_enabled,
+        online_price: form.online_price.trim() === "" ? null : Number(form.online_price),
         active: form.active,
       })
       .eq("id", stockItemId)
@@ -666,6 +674,13 @@ export default function StockItemPage() {
               />
             </label>
 
+            <label className="flex items-center gap-3">
+              <input type="checkbox" checked={form.online_enabled} onChange={e => updateField("online_enabled", e.target.checked)} />
+              Sell online (catalogue preview)
+            </label>
+            <label className="block">Online price including VAT (£)
+              <input className="block w-full rounded-xl border p-3" type="number" min="0.01" step="0.01" value={form.online_price} onChange={e => updateField("online_price", e.target.value)} />
+            </label>
             <label className="flex items-center gap-3">
               <input
                 type="checkbox"

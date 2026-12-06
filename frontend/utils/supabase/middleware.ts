@@ -1,4 +1,4 @@
-import { createServerClient } from "@supabase/ssr";
+﻿import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 const PUBLIC_ROUTE_PREFIXES = [
@@ -31,6 +31,7 @@ const PUBLIC_ROUTE_PREFIXES = [
 ];
 
 const PUBLIC_EXACT_ROUTES = new Set([
+  "/api/store/catalogue",
   "/",
   "/favicon.ico",
   "/manifest.webmanifest",
@@ -152,3 +153,4 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 }
+
