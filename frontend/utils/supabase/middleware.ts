@@ -32,6 +32,7 @@ const PUBLIC_ROUTE_PREFIXES = [
 
 const PUBLIC_EXACT_ROUTES = new Set([
   "/api/store/catalogue",
+  "/api/store/reservations",
   "/",
   "/favicon.ico",
   "/manifest.webmanifest",
