@@ -1,0 +1,1 @@
+Product metadata preview only. Checkout remains disabled. Apply AgriCore SQL migration before deploying its code. Image URL only; no upload service. Shipping dimensions are metadata only. Build and test locally before deployment. No reservation or payment changes.

@@ -28,6 +28,14 @@ type StockFormState = {
   notes: string;
   online_enabled: boolean;
   online_price: string;
+  online_description: string;
+  online_compatibility: string;
+  online_image_url: string;
+  online_weight_kg: string;
+  online_length_cm: string;
+  online_width_cm: string;
+  online_height_cm: string;
+
   active: boolean;
 };
 
@@ -46,6 +54,14 @@ const emptyForm: StockFormState = {
   notes: "",
   online_enabled: false,
   online_price: "",
+  online_description: "",
+  online_compatibility: "",
+  online_image_url: "",
+  online_weight_kg: "",
+  online_length_cm: "",
+  online_width_cm: "",
+  online_height_cm: "",
+
   active: true,
 };
 
@@ -145,6 +161,14 @@ export default function StockItemPage() {
       notes: stringValue(data.notes),
       online_enabled: Boolean(data.online_enabled),
       online_price: stringValue(data.online_price),
+      online_description: stringValue(data.online_description),
+      online_compatibility: stringValue(data.online_compatibility),
+      online_image_url: stringValue(data.online_image_url),
+      online_weight_kg: stringValue(data.online_weight_kg),
+      online_length_cm: stringValue(data.online_length_cm),
+      online_width_cm: stringValue(data.online_width_cm),
+      online_height_cm: stringValue(data.online_height_cm),
+
       active: Boolean(data.active),
     });
 
@@ -231,6 +255,13 @@ export default function StockItemPage() {
         notes: textOrNull(form.notes),
         online_enabled: form.online_enabled,
         online_price: form.online_price.trim() === "" ? null : Number(form.online_price),
+        online_description: textOrNull(form.online_description),
+        online_compatibility: textOrNull(form.online_compatibility),
+        online_image_url: textOrNull(form.online_image_url),
+        online_weight_kg: form.online_weight_kg.trim() === "" ? null : Number(form.online_weight_kg),
+        online_length_cm: form.online_length_cm.trim() === "" ? null : Number(form.online_length_cm),
+        online_width_cm: form.online_width_cm.trim() === "" ? null : Number(form.online_width_cm),
+        online_height_cm: form.online_height_cm.trim() === "" ? null : Number(form.online_height_cm),
         active: form.active,
       })
       .eq("id", stockItemId)
@@ -681,6 +712,7 @@ export default function StockItemPage() {
             <label className="block">Online price including VAT (£)
               <input className="block w-full rounded-xl border p-3" type="number" min="0.01" step="0.01" value={form.online_price} onChange={e => updateField("online_price", e.target.value)} />
             </label>
+<div className="grid gap-3 md:grid-cols-2"><label className="block">Online product description<input className="block w-full rounded-xl border p-3" type="text" value={form.online_description} onChange={e => updateField("online_description", e.target.value)} /></label><label className="block">Machine compatibility<input className="block w-full rounded-xl border p-3" type="text" value={form.online_compatibility} onChange={e => updateField("online_compatibility", e.target.value)} /></label><label className="block">Authorised HTTPS product image URL<input className="block w-full rounded-xl border p-3" type="text" value={form.online_image_url} onChange={e => updateField("online_image_url", e.target.value)} /></label><label className="block">Packed weight (kg)<input className="block w-full rounded-xl border p-3" type="number" min="0.001" step="0.001" value={form.online_weight_kg} onChange={e => updateField("online_weight_kg", e.target.value)} /></label><label className="block">Packed length (cm)<input className="block w-full rounded-xl border p-3" type="number" min="0.001" step="0.001" value={form.online_length_cm} onChange={e => updateField("online_length_cm", e.target.value)} /></label><label className="block">Packed width (cm)<input className="block w-full rounded-xl border p-3" type="number" min="0.001" step="0.001" value={form.online_width_cm} onChange={e => updateField("online_width_cm", e.target.value)} /></label><label className="block">Packed height (cm)<input className="block w-full rounded-xl border p-3" type="number" min="0.001" step="0.001" value={form.online_height_cm} onChange={e => updateField("online_height_cm", e.target.value)} /></label></div>
             <label className="flex items-center gap-3">
               <input
                 type="checkbox"
