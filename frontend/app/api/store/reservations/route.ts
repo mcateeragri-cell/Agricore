@@ -20,7 +20,12 @@ export async function POST(request: Request) {
     const db = createSupabaseAdmin();
     const {data: depot,error: de} = await db.from('company_branches').select('id').eq('company_id',company).eq('id',branch).maybeSingle();
     if (de || !depot) return fail(503,'Depot unavailable');
-    if (b.action === 'reserve') {
+    if (b.action === 'settle') {
+      if (process.env.STORE_HOSTED_SANDBOX !== 'true' || !b.payload || typeof b.session !== 'string' || !b.session.startsWith('cs_test_') || typeof b.intent !== 'string' || !b.intent.startsWith('pi_') || typeof b.email !== 'string' || typeof b.review !== 'boolean') return fail(400,'Invalid sandbox settlement');
+      const {data,error} = await db.rpc('hosted_web_invoice',{p_company:company,p_branch:branch,p_payload:b.payload,p_order:b.order_id,p_session:b.session,p_intent:b.intent,p_name:b.name,p_email:b.email,p_billing:b.billing,p_shipping:b.shipping??null,p_review:b.review});
+      if(error || !uuid(data)) return fail(409,'Settlement requires reconciliation');
+      return NextResponse.json({ok:true,invoice_id:data});
+    } else if (b.action === 'reserve') {
       if (!Array.isArray(b.lines) || b.lines.length < 1 || b.lines.length > 50) return fail(400,'Invalid lines');
       const seen = new Set<string>();
       for (const line of b.lines) {
