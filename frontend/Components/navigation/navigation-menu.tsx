@@ -70,10 +70,29 @@ export default function NavigationMenu({
   const isOffice = role === "office";
   const isReadOnly = role === "read_only";
 
-  const primaryItems = useMemo<NavigationItem[]>(
-    () => [{ name: "Dashboard", href: "/dashboard", icon: "dashboard" }],
-    [],
-  );
+  const canUseConnect =
+    !loading &&
+    !!userState.activeCompany &&
+    userState.branchAccess?.operationsScope !== "own_jobs" &&
+    ["company_admin", "administrator", "service_manager"].includes(
+      userState.role ?? ""
+    );
+
+const primaryItems = useMemo<NavigationItem[]>(() => {
+    const items: NavigationItem[] = [
+      { name: "Dashboard", href: "/dashboard", icon: "dashboard" },
+    ];
+
+    if (canUseConnect) {
+      items.push({
+        name: "AgriCore Connect",
+        href: "/connect",
+        icon: "machines",
+      });
+    }
+
+    return items;
+}, [canUseConnect]);
 
   const workItems = useMemo<NavigationItem[]>(() => {
     if (isSales || isParts) return [];

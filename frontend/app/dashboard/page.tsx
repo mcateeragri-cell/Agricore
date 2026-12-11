@@ -1,5 +1,6 @@
 "use client";
 
+import ConnectFleet from "@/Components/connect/ConnectFleet";
 import NotificationCentre from "@/Components/notifications/notification-centre";
 import DashboardHeader from "../../Components/Dashboard/DashboardHeader";
 import WorkdayShortcuts from "../../Components/Dashboard/WorkdayShortcuts";
@@ -64,6 +65,7 @@ export default function Home() {
 
         {userState.permissions.includes("settings.manage") || userState.role === "company_admin" || userState.role === "administrator" ? <SubscriptionBanner /> : null}
 
+        <ConnectFleet />
         <NotificationCentre />
 
         <WorkdayShortcuts userState={userState} loading={loading} />

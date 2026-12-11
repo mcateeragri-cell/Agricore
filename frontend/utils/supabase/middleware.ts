@@ -31,6 +31,7 @@ const PUBLIC_ROUTE_PREFIXES = [
 ];
 
 const PUBLIC_EXACT_ROUTES = new Set([
+  "/api/connect/ingest",
   "/api/store/catalogue",
   "/api/store/reservations",
   "/",
