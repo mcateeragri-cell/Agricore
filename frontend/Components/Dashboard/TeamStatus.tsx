@@ -92,7 +92,7 @@ export default function TeamStatus() {
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-950">
       <header className="flex items-center justify-between gap-4 border-b border-slate-200 p-5 dark:border-slate-800">
         <div>
-          <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+          <div className="ag-dashboard-accent flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
             <UsersRound size={17} />
             <p className="text-xs font-black uppercase tracking-[0.14em]">Team today</p>
           </div>

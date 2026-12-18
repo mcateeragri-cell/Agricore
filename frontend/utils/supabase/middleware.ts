@@ -1,4 +1,4 @@
-﻿import { createServerClient } from "@supabase/ssr";
+import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 const PUBLIC_ROUTE_PREFIXES = [
@@ -32,6 +32,8 @@ const PUBLIC_ROUTE_PREFIXES = [
 
 const PUBLIC_EXACT_ROUTES = new Set([
   "/api/connect/ingest",
+  "/api/connect/health",
+  "/api/connect/records",
   "/api/store/catalogue",
   "/api/store/reservations",
   "/",

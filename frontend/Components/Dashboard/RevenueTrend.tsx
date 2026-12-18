@@ -111,7 +111,7 @@ export default function RevenueTrend() {
         <>
           <div className="mt-6 flex items-end justify-between gap-4">
             <div>
-              <p className="text-3xl font-black tracking-tight text-slate-950 dark:text-white">{formatCurrency(current, regionalSettings, { maximumFractionDigits: 0 })}</p>
+              <p className="ag-dashboard-value text-3xl font-black tracking-tight text-slate-950 dark:text-white">{formatCurrency(current, regionalSettings, { maximumFractionDigits: 0 })}</p>
               <p className={`mt-1 text-sm font-bold ${change >= 0 ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400"}`}>
                 {change >= 0 ? "+" : ""}{change.toFixed(0)}% vs last month
               </p>
@@ -126,12 +126,13 @@ export default function RevenueTrend() {
                 <div key={item.key} className="flex min-w-0 flex-1 flex-col items-center justify-end gap-2">
                   <div className="group relative flex h-36 w-full items-end justify-center">
                     <div
-                      className={`w-full max-w-14 rounded-t-xl transition-all ${currentMonth ? "bg-emerald-600" : "bg-emerald-200 dark:bg-emerald-900/70"}`}
+                      data-current-month={currentMonth ? "true" : "false"}
+                      className={`ag-revenue-bar w-full max-w-14 rounded-t-xl transition-all ${currentMonth ? "bg-emerald-600" : "bg-emerald-200 dark:bg-emerald-900/70"}`}
                       style={{ height: `${height}%` }}
                       title={`${item.label}: ${formatCurrency(item.value, regionalSettings, { maximumFractionDigits: 0 })}`}
                     />
                   </div>
-                  <span className={`text-xs font-bold ${currentMonth ? "text-emerald-700 dark:text-emerald-400" : "text-slate-500 dark:text-slate-400"}`}>{item.label}</span>
+                  <span data-current-month={currentMonth ? "true" : "false"} className={`ag-revenue-label text-xs font-bold ${currentMonth ? "text-emerald-700 dark:text-emerald-400" : "text-slate-500 dark:text-slate-400"}`}>{item.label}</span>
                 </div>
               );
             })}

@@ -87,7 +87,7 @@ export default function RecentActivity({ enabledFeatures = [] }: { enabledFeatur
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-950">
       <header className="flex items-center justify-between gap-4 border-b border-slate-200 p-5 dark:border-slate-800">
         <div>
-          <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400"><Activity size={17} /><p className="text-xs font-black uppercase tracking-[0.14em]">Live activity</p></div>
+          <div className="ag-dashboard-accent flex items-center gap-2 text-emerald-700 dark:text-emerald-400"><Activity size={17} /><p className="text-xs font-black uppercase tracking-[0.14em]">Live activity</p></div>
           <h2 className="mt-1 text-lg font-black text-slate-950 dark:text-white">What is happening</h2>
         </div>
         <Link href="/jobs" className="text-sm font-bold text-emerald-700 hover:underline dark:text-emerald-400">All jobs</Link>

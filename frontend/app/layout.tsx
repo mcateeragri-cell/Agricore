@@ -1,3 +1,4 @@
+import PublicAnalytics from "../Components/PublicAnalytics";
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 
@@ -108,6 +109,7 @@ export default function RootLayout({
           <OfflineBootstrap />
           <AppShell>{children}</AppShell>
         </ThemeProvider>
+        <PublicAnalytics />
       </body>
     </html>
   );

@@ -35,7 +35,7 @@ export default function Home() {
   }
 
   return (
-    <div className="min-h-dvh w-full min-w-0 bg-slate-50/60 dark:bg-slate-950">
+    <div className="ag-workspace-dashboard min-h-dvh w-full min-w-0 bg-slate-50/60 dark:bg-slate-950">
       <DashboardHeader />
       <GuidedTour />
 
@@ -56,7 +56,7 @@ export default function Home() {
           </div>
 
           {userState.activeCompany?.name ? (
-            <div className="rounded-2xl border border-emerald-100 bg-emerald-50 px-4 py-3 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+            <div className="ag-active-company-badge rounded-2xl border border-emerald-100 bg-emerald-50 px-4 py-3 dark:border-emerald-900/60 dark:bg-emerald-950/30">
               <p className="text-xs font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">Active company</p>
               <p className="mt-0.5 text-sm font-black text-emerald-950 dark:text-emerald-100">{userState.activeCompany.name}</p>
             </div>

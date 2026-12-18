@@ -8,6 +8,8 @@ import {
 } from "react";
 
 import type { CompanySettings } from "@/app/api/_company/types";
+import WorkspacePresetPicker from "./workspace-preset-picker";
+import { WORKSPACE_THEME_EVENT } from "@/lib/workspace-presets";
 
 type ApiResponse = {
   settings: CompanySettings;
@@ -315,6 +317,7 @@ export default function CompanyBrandingForm() {
         setSettings(data.settings);
       }
 
+      window.dispatchEvent(new Event(WORKSPACE_THEME_EVENT));
       setMessage({
         type: "success",
         text: "Company settings saved successfully.",
@@ -521,7 +524,7 @@ export default function CompanyBrandingForm() {
             </div>
 
             <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-              <label className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white">
+              <label className="ag-theme-primary inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white">
                 {uploadingLogo
                   ? "Uploading…"
                   : logoUrl
@@ -711,15 +714,17 @@ export default function CompanyBrandingForm() {
           </p>
 
           <h2 className="mt-1 text-xl font-bold text-slate-900 dark:text-slate-100">
-            Sidebar appearance
+            Workspace appearance
           </h2>
 
           <p className="mt-2 text-sm font-medium leading-6 text-slate-600 dark:text-slate-400">
-            Brand each company workspace with its own navigation colours.
-            The theme is applied for every user in this company.
+            Choose a preset or keep your existing custom navigation colours.
           </p>
         </div>
 
+        <WorkspacePresetPicker />
+        <h3 className="mt-6 text-base font-bold">Custom sidebar colours</h3>
+        <p className="mt-1 text-sm text-slate-600">These settings are used when the Custom workspace preset is active. Save company settings below to keep changes.</p>
         <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="space-y-5">
             <div>
@@ -862,7 +867,7 @@ export default function CompanyBrandingForm() {
               </div>
 
               <div className="mt-8 rounded-xl border border-white/10 bg-white/10 p-3 text-xs font-semibold opacity-90">
-                Theme changes apply to desktop and mobile navigation after saving.
+                Custom colours apply to desktop and mobile navigation when Custom is active.
               </div>
             </div>
           </div>
@@ -1048,7 +1053,7 @@ export default function CompanyBrandingForm() {
         <button
           type="submit"
           disabled={saving || uploadingLogo || removingLogo}
-          className="min-h-11 w-full rounded-lg bg-emerald-800 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+          className="ag-theme-primary min-h-11 w-full rounded-lg bg-emerald-800 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
         >
           {saving
             ? "Saving…"

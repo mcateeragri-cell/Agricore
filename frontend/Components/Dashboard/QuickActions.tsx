@@ -90,7 +90,7 @@ export default function QuickActions({
                 className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
                   action.primary
                     ? "bg-white/15"
-                    : "bg-white text-emerald-700 shadow-sm dark:bg-slate-900 dark:text-emerald-400"
+                    : "ag-quick-icon bg-white text-emerald-700 shadow-sm dark:bg-slate-900 dark:text-emerald-400"
                 }`}
               >
                 <Icon className="h-5 w-5" />
@@ -100,7 +100,7 @@ export default function QuickActions({
                 <span
                   className={`mt-0.5 block truncate text-xs font-semibold ${
                     action.primary
-                      ? "text-emerald-100"
+                      ? "ag-primary-caption text-emerald-100"
                       : "text-slate-500 dark:text-slate-400"
                   }`}
                 >

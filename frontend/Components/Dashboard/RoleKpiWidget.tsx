@@ -357,11 +357,11 @@ export default function RoleKpiWidget({
           ([Icon, label, value]) => (
             <div
               key={label}
-              className="rounded-2xl border border-slate-100 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900"
+              className="ag-role-kpi rounded-2xl border border-slate-100 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900"
             >
-              <Icon className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+              <Icon className="ag-dashboard-accent h-4 w-4 text-emerald-700 dark:text-emerald-400" />
 
-              <p className="mt-3 text-xl font-black text-slate-950 dark:text-white">
+              <p className="ag-role-value mt-3 text-xl font-black text-slate-950 dark:text-white">
                 {value}
               </p>
 

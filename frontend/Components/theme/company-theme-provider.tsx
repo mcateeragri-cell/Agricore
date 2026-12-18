@@ -1,62 +1,55 @@
 "use client";
 
 import { useEffect } from "react";
+import { applyCompanyTheme, DEFAULT_COMPANY_THEME, resetCompanyTheme, type CompanyTheme } from "@/lib/company-theme";
+import { normaliseWorkspacePreset, WORKSPACE_PRESETS, WORKSPACE_THEME_EVENT } from "@/lib/workspace-presets";
+import { useTheme } from "./theme-provider";
 
-import {
-  applyCompanyTheme,
-  DEFAULT_COMPANY_THEME,
-  resetCompanyTheme,
-  type CompanyTheme,
-} from "@/lib/company-theme";
+type ThemeResponse = { companyId?: string; theme?: CompanyTheme; preset?: unknown };
 
-type ThemeResponse = {
-  theme?: CompanyTheme;
-};
+export default function CompanyThemeProvider({ companyId }: { companyId: string | null }) {
+  const { setWorkspaceMode } = useTheme();
 
-type CompanyThemeProviderProps = {
-  companyId: string | null;
-};
-
-export default function CompanyThemeProvider({
-  companyId,
-}: CompanyThemeProviderProps) {
   useEffect(() => {
     let active = true;
+    let controller: AbortController | undefined;
 
-    if (!companyId) {
-      resetCompanyTheme();
-      return;
-    }
+    resetCompanyTheme();
+    setWorkspaceMode(null);
 
     async function loadTheme() {
+      if (!companyId) return;
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
       try {
         const response = await fetch("/api/theme/current", {
-          cache: "no-store",
-          credentials: "same-origin",
+          cache: "no-store", credentials: "same-origin", signal: current.signal,
         });
-
-        if (!response.ok) {
-          if (active) applyCompanyTheme(DEFAULT_COMPANY_THEME);
-          return;
-        }
-
+        if (!response.ok) throw new Error("Unable to load workspace theme");
         const payload = (await response.json()) as ThemeResponse;
-
-        if (active) {
-          applyCompanyTheme(payload.theme ?? DEFAULT_COMPANY_THEME);
+        if (!active || current.signal.aborted || payload.companyId !== companyId) return;
+        const preset = normaliseWorkspacePreset(payload.preset);
+        applyCompanyTheme(payload.theme ?? DEFAULT_COMPANY_THEME, preset);
+        setWorkspaceMode(WORKSPACE_PRESETS[preset].mode);
+      } catch {
+        if (active && !current.signal.aborted) {
+          resetCompanyTheme();
+          setWorkspaceMode(null);
         }
-      } catch (error) {
-        console.error("Unable to load company theme:", error);
-        if (active) applyCompanyTheme(DEFAULT_COMPANY_THEME);
       }
     }
 
     void loadTheme();
-
+    window.addEventListener(WORKSPACE_THEME_EVENT, loadTheme);
     return () => {
       active = false;
+      controller?.abort();
+      window.removeEventListener(WORKSPACE_THEME_EVENT, loadTheme);
+      resetCompanyTheme();
+      setWorkspaceMode(null);
     };
-  }, [companyId]);
+  }, [companyId, setWorkspaceMode]);
 
   return null;
 }

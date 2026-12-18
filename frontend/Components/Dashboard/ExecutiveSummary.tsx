@@ -290,15 +290,15 @@ export default function ExecutiveSummary({
           <Link
             key={card.label}
             href={card.href}
-            className="group rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-emerald-200 hover:shadow-lg dark:border-slate-800 dark:bg-slate-950 dark:hover:border-emerald-900"
+            className="ag-dashboard-kpi group rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-emerald-200 hover:shadow-lg dark:border-slate-800 dark:bg-slate-950 dark:hover:border-emerald-900"
           >
             <div className="flex items-start justify-between gap-3">
-              <p className="text-xs font-black uppercase tracking-[0.12em] text-slate-500 dark:text-slate-400">{card.label}</p>
+              <p className="ag-dashboard-kpi-label text-xs font-black uppercase tracking-[0.12em] text-slate-500 dark:text-slate-400">{card.label}</p>
               <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${card.tone}`}>
                 <Icon size={18} strokeWidth={2.2} />
               </span>
             </div>
-            <p className="mt-4 truncate text-2xl font-black tracking-tight text-slate-950 dark:text-white">{card.value}</p>
+            <p className="ag-dashboard-value mt-4 truncate text-2xl font-black tracking-tight text-slate-950 dark:text-white">{card.value}</p>
             <p className="mt-2 line-clamp-2 text-xs font-semibold leading-5 text-slate-500 dark:text-slate-400">{card.detail}</p>
           </Link>
         );

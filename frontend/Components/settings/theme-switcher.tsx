@@ -3,7 +3,18 @@
 import { useTheme } from "../theme/theme-provider";
 
 export default function ThemeSwitcher() {
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, workspaceMode } = useTheme();
+
+  if (workspaceMode) {
+    return (
+      <div className="space-y-2">
+        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Appearance</h3>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          Your company's workspace preset uses {workspaceMode} mode. Your device preference is preserved and returns when Custom is selected.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">

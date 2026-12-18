@@ -117,7 +117,7 @@ function MobileJobCard({
       <article className="space-y-4 p-4 sm:p-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
+            <p className="ag-dashboard-accent text-sm font-bold text-emerald-700 dark:text-emerald-400">
               {job.job}
             </p>
 

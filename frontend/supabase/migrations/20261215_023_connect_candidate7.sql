@@ -1,0 +1,11 @@
+begin;
+create table if not exists public.connect_records (device_id uuid not null references public.connect_devices(id) on delete cascade, boot_id text not null, sequence text not null, record_type integer not null check(record_type between 1 and 4), uptime_ms text not null, utc_ms text, payload jsonb not null, received_at timestamptz not null default now(), primary key(device_id,boot_id,sequence));
+create index if not exists connect_records_recent on public.connect_records(device_id,record_type,received_at desc);
+create table if not exists public.connect_device_health (device_id uuid primary key references public.connect_devices(id) on delete cascade, firmware_version text not null,pending integer not null,free_heap integer not null,uptime_seconds bigint not null,received_at timestamptz not null default now());
+alter table public.connect_device_health add column if not exists signal_raw integer, add column if not exists sd_total bigint, add column if not exists sd_used bigint, add column if not exists ota_state integer, add column if not exists ota_percent integer;
+alter table public.machines add column if not exists connect_utilisation_customer_id uuid;
+alter table public.connect_records enable row level security;
+alter table public.connect_device_health enable row level security;
+revoke all on public.connect_records,public.connect_device_health from anon,authenticated;
+grant all on public.connect_records,public.connect_device_health to service_role;
+commit;

@@ -134,19 +134,19 @@ export default function SetupProgressCard() {
   }
 
   return (
-    <section className="mb-6 overflow-hidden rounded-3xl border border-emerald-200 bg-white shadow-sm dark:border-emerald-900/70 dark:bg-slate-900">
-      <div className="border-b border-emerald-100 bg-gradient-to-r from-emerald-950 to-emerald-800 px-5 py-5 text-white sm:px-6">
+    <section className="ag-setup-card mb-6 overflow-hidden rounded-3xl border border-emerald-200 bg-white shadow-sm dark:border-emerald-900/70 dark:bg-slate-900">
+      <div className="ag-setup-heading border-b border-emerald-100 bg-gradient-to-r from-emerald-950 to-emerald-800 px-5 py-5 text-white sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-black uppercase tracking-[0.16em] text-emerald-200">Getting started</p>
+            <p className="ag-setup-eyebrow text-xs font-black uppercase tracking-[0.16em] text-emerald-200">Getting started</p>
             <h2 className="mt-1 text-xl font-black">Your AgriCore Setup Assistant</h2>
-            <p className="mt-1 max-w-2xl text-sm text-emerald-100">Keep making progress while you work. AgriCore will quietly track the essentials and this card disappears automatically when setup is complete.</p>
+            <p className="ag-setup-copy mt-1 max-w-2xl text-sm text-emerald-100">Keep making progress while you work. AgriCore will quietly track the essentials and this card disappears automatically when setup is complete.</p>
           </div>
-          <button type="button" onClick={() => setDismissed(true)} className="rounded-xl border border-white/20 px-3 py-2 text-xs font-bold text-emerald-50 hover:bg-white/10">Remind me later</button>
+          <button type="button" onClick={() => setDismissed(true)} className="ag-setup-dismiss rounded-xl border border-white/20 px-3 py-2 text-xs font-bold text-emerald-50 hover:bg-white/10">Remind me later</button>
         </div>
         <div className="mt-4 flex items-center gap-3">
-          <div className="h-2 flex-1 overflow-hidden rounded-full bg-white/15">
-            <div className="h-full rounded-full bg-emerald-300 transition-all" style={{ width: `${percent}%` }} />
+          <div className="ag-setup-track h-2 flex-1 overflow-hidden rounded-full bg-white/15">
+            <div className="ag-setup-progress h-full rounded-full bg-emerald-300 transition-all" style={{ width: `${percent}%` }} />
           </div>
           <span className="text-sm font-black">{percent}%</span>
         </div>
@@ -154,7 +154,7 @@ export default function SetupProgressCard() {
 
       <div className="grid gap-2 p-4 sm:grid-cols-2 sm:p-5 xl:grid-cols-3">
         {tasks.map((task) => (
-          <Link key={task.label} href={task.href} className="group flex items-start gap-3 rounded-2xl border border-slate-200 p-4 transition hover:border-emerald-300 hover:bg-emerald-50/60 dark:border-slate-800 dark:hover:border-emerald-800 dark:hover:bg-emerald-950/20">
+          <Link key={task.label} href={task.href} className="ag-setup-task group flex items-start gap-3 rounded-2xl border border-slate-200 p-4 transition hover:border-emerald-300 hover:bg-emerald-50/60 dark:border-slate-800 dark:hover:border-emerald-800 dark:hover:bg-emerald-950/20">
             <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black ${task.complete ? "bg-emerald-600 text-white" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-300"}`}>
               {task.complete ? "✓" : "○"}
             </span>
