@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { getAuthenticatedUserContext } from "@/lib/auth/require-permission";
 import { createSupabaseAdmin } from "@/lib/payments/supabase-admin";
-import { canViewWebsiteEnquiries } from "@/lib/website-enquiries/access";
+import { canViewWebsiteEnquiries, websiteEnquiryBranchScope } from "@/lib/website-enquiries/access";
 
 export const dynamic = "force-dynamic";
 
@@ -28,13 +28,11 @@ export async function GET(request: NextRequest) {
       .order("submitted_at", { ascending: false })
       .limit(250);
 
-    const allowedBranches = auth.activeBranchId
-      ? [auth.activeBranchId]
-      : auth.operationsScope === "company"
-        ? []
-        : auth.accessibleOperationalBranchIds;
-
-    if (allowedBranches.length > 0) query = query.in("branch_id", allowedBranches);
+    const allowedBranches = websiteEnquiryBranchScope(auth);
+    if (allowedBranches !== null) {
+      if (!allowedBranches.length) return NextResponse.json({ enquiries: [] }, { headers: { "Cache-Control": "no-store" } });
+      query = query.in("branch_id", allowedBranches);
+    }
     if (status && status !== "all") query = query.eq("status", status);
 
     const { data, error } = await query;

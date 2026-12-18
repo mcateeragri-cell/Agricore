@@ -1,3 +1,4 @@
+import { isConnectCompany } from "@/lib/connect/private-access";
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 
@@ -185,7 +186,10 @@ export async function GET() {
           name: context.companyName,
           slug: context.companySlug,
         },
-        enabledFeatures: featureState.enabledFeatures,
+        enabledFeatures: [
+          ...featureState.enabledFeatures.filter(key => key !== "agricore_connect_private"),
+          ...(isConnectCompany(context.companyId) ? ["agricore_connect_private"] : []),
+        ],
         billingMode: featureState.billingMode,
         branches: branchOptions,
         activeBranchId: context.activeBranchId,

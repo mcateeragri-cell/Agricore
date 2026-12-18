@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { useEnquiryCount } from "./use-enquiry-count";
 
 import { administrationItems, financeNavigationItems } from "./navigation-data";
 import SidebarIcon from "./sidebar-icon";
@@ -30,6 +31,7 @@ export default function NavigationMenu({
   loading,
   onNavigate,
 }: NavigationMenuProps) {
+  const { allowed: canViewEnquiries, newCount: enquiryCount } = useEnquiryCount(userState, loading);
   const canViewMoney = canViewFinancialInformation(userState);
   const fieldRole = isFieldRole(userState.role);
 
@@ -71,6 +73,7 @@ export default function NavigationMenu({
   const isReadOnly = role === "read_only";
 
   const canUseConnect =
+    userState.enabledFeatures.includes("agricore_connect_private") &&
     !loading &&
     !!userState.activeCompany &&
     userState.branchAccess?.operationsScope !== "own_jobs" &&
@@ -95,8 +98,9 @@ const primaryItems = useMemo<NavigationItem[]>(() => {
 }, [canUseConnect]);
 
   const workItems = useMemo<NavigationItem[]>(() => {
-    if (isSales || isParts) return [];
     const items: NavigationItem[] = [];
+    if (canViewEnquiries && !fieldRole) items.push({ name: "Enquiries", href: "/enquiries", icon: "communications", enquiryCount: enquiryCount ?? undefined });
+    if (isSales || isParts) return items;
     if (userState.enabledFeatures.includes("jobs")) items.push({ name: "Jobs", href: "/jobs", icon: "jobs" });
     if (userState.enabledFeatures.includes("dispatch") && (isAdmin || isService || isOffice)) items.push({ name: "Dispatch", href: "/dispatch", icon: "calendar" });
     if (userState.enabledFeatures.includes("calendar")) items.push({ name: "Calendar", href: "/calendar", icon: "calendar" });
@@ -104,7 +108,7 @@ const primaryItems = useMemo<NavigationItem[]>(() => {
     if (canUseAiDiagnostics) items.push({ name: "AI Diagnostics", href: "/ai-diagnostics", icon: "diagnostics" });
     if (isAdmin || isService || isOffice) items.push({ name: "Quotes", href: "/quotes?scope=service", icon: "quotes" }, { name: "Invoices", href: "/invoices?scope=service", icon: "invoices" });
     return items;
-  }, [canUseAiDiagnostics, canViewServiceProgrammes, isAdmin, isOffice, isParts, isSales, isService, userState.enabledFeatures]);
+  }, [canViewEnquiries, enquiryCount, fieldRole, canUseAiDiagnostics, canViewServiceProgrammes, isAdmin, isOffice, isParts, isSales, isService, userState.enabledFeatures]);
 
   const customerItems = useMemo<NavigationItem[]>(() => {
     if (fieldRole) return [];
@@ -295,7 +299,7 @@ const primaryItems = useMemo<NavigationItem[]>(() => {
       </div>
 
       <div className="mt-5 space-y-2 border-t border-white/10 pt-4">
-        {workItems.length > 0 ? <NavigationSection label="Work" icon="jobs" items={workItems} pathname={pathname} open={openSections.work} onToggle={() => toggleSection("work")} onNavigate={onNavigate} /> : null}
+        {workItems.length > 0 ? <NavigationSection label="Work" icon="jobs" items={workItems} pathname={pathname} badge={canViewEnquiries && !openSections.work && (enquiryCount ?? 0) > 0 ? `${enquiryCount} new` : undefined} open={openSections.work} onToggle={() => toggleSection("work")} onNavigate={onNavigate} /> : null}
         {customerItems.length > 0 ? <NavigationSection label="Customers & Machinery" icon="machines" items={customerItems} pathname={pathname} open={openSections.customers} onToggle={() => toggleSection("customers")} onNavigate={onNavigate} /> : null}
         {salesItems.length > 0 ? <NavigationSection label="Machinery Sales" icon="sales" items={salesItems} pathname={pathname} open={openSections.sales} onToggle={() => toggleSection("sales")} onNavigate={onNavigate} badge="Enterprise" /> : null}
         {partsItems.length > 0 ? <NavigationSection label="Parts & Purchasing" icon="stock" items={partsItems} pathname={pathname} open={openSections.parts} onToggle={() => toggleSection("parts")} onNavigate={onNavigate} /> : null}
@@ -415,7 +419,12 @@ function NavigationLink({
       } ${isActive ? "agricore-nav-item-active" : "agricore-nav-item"}`}
     >
       <SidebarIcon name={item.icon} className="h-5 w-5 shrink-0" />
-      <span className="truncate">{item.name}</span>
+      <span className="min-w-0 flex-1 truncate">{item.name}</span>
+      {typeof item.enquiryCount === "number" && item.enquiryCount > 0 ? (
+        <span aria-label={`${item.enquiryCount} new enquiries`} className="shrink-0 rounded-full bg-amber-300 px-2 py-0.5 text-xs font-bold text-slate-950">
+          {item.enquiryCount > 99 ? "99+" : item.enquiryCount}
+        </span>
+      ) : null}
     </Link>
   );
 }

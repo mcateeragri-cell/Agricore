@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 
 import { getAuthenticatedUserContext } from "@/lib/auth/require-permission";
 import { createSupabaseAdmin } from "@/lib/payments/supabase-admin";
-import { canViewWebsiteEnquiries } from "@/lib/website-enquiries/access";
+import { canViewWebsiteEnquiries, canAccessWebsiteEnquiryBranch } from "@/lib/website-enquiries/access";
 import {
   cleanWebsiteEmail,
   cleanWebsiteText,
@@ -174,13 +174,13 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
 
     const { data: enquiry, error: enquiryError } = await admin
       .from("website_enquiries")
-      .select("id,company_id,customer_id,machine_id,contact_name,business_name,phone,email,location,machine_description,status")
+      .select("id,company_id,branch_id,customer_id,machine_id,contact_name,business_name,phone,email,location,machine_description,status")
       .eq("id", id)
       .eq("company_id", auth.companyId)
       .maybeSingle();
 
     if (enquiryError) throw new Error(enquiryError.message);
-    if (!enquiry) return NextResponse.json({ error: "Enquiry not found." }, { status: 404 });
+    if (!enquiry || !canAccessWebsiteEnquiryBranch(auth, enquiry.branch_id)) return NextResponse.json({ error: "Enquiry not found." }, { status: 404 });
 
     const customerRows = new Map<string, CustomerRow>();
     const email = cleanWebsiteEmail(enquiry.email);

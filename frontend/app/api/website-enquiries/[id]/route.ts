@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { getAuthenticatedUserContext } from "@/lib/auth/require-permission";
 import { createSupabaseAdmin } from "@/lib/payments/supabase-admin";
-import { canViewWebsiteEnquiries } from "@/lib/website-enquiries/access";
+import { canViewWebsiteEnquiries, websiteEnquiryBranchScope } from "@/lib/website-enquiries/access";
 import { cleanWebsiteText } from "@/lib/website-enquiries/normalise";
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
@@ -34,14 +34,12 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
       update.rejection_reason = null;
     }
 
-    const { data, error } = await admin
-      .from("website_enquiries")
-      .update(update)
-      .eq("id", id)
-      .eq("company_id", auth.companyId)
-      .neq("status", "accepted")
-      .select("id,status,rejection_reason,internal_notes")
-      .maybeSingle();
+    const branches = websiteEnquiryBranchScope(auth);
+    if (branches !== null && !branches.length) return NextResponse.json({ error: "Enquiry not found." }, { status: 404 });
+    let enquiryQuery = admin.from("website_enquiries").update(update)
+      .eq("id", id).eq("company_id", auth.companyId).neq("status", "accepted");
+    if (branches !== null) enquiryQuery = enquiryQuery.in("branch_id", branches);
+    const { data, error } = await enquiryQuery.select("id,status,rejection_reason,internal_notes").maybeSingle();
 
     if (error) throw new Error(error.message);
     if (!data) return NextResponse.json({ error: "Enquiry was not found or is already accepted." }, { status: 404 });

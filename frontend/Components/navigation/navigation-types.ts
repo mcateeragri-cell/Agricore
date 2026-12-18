@@ -48,6 +48,7 @@ export type NavigationItem = {
   name: string;
   href: string;
   icon: IconName;
+  enquiryCount?: number;
 };
 
 export type AdministrationItem = NavigationItem & {

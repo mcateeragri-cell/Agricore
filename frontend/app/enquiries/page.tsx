@@ -209,6 +209,7 @@ function EnquiriesPageContent() {
       setMatchFor(null);
       setMatchData(null);
       await load();
+      window.dispatchEvent(new Event("agricore:enquiries-changed"));
       if (body.job?.id) window.location.href = `/jobs/${body.job.id}`;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to accept enquiry.");
@@ -232,6 +233,7 @@ function EnquiriesPageContent() {
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Unable to update enquiry.");
       await load();
+      window.dispatchEvent(new Event("agricore:enquiries-changed"));
     } catch (e) { setError(e instanceof Error ? e.message : "Unable to update enquiry."); }
     finally { setBusyId(""); }
   }

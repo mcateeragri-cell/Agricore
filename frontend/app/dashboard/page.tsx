@@ -2,6 +2,7 @@
 
 import ConnectFleet from "@/Components/connect/ConnectFleet";
 import NotificationCentre from "@/Components/notifications/notification-centre";
+import { useEnquiryCount } from "@/Components/navigation/use-enquiry-count";
 import DashboardHeader from "../../Components/Dashboard/DashboardHeader";
 import WorkdayShortcuts from "../../Components/Dashboard/WorkdayShortcuts";
 import SubscriptionBanner from "../../Components/Dashboard/SubscriptionBanner";
@@ -25,6 +26,7 @@ function greetingForCurrentTime() {
 
 export default function Home() {
   const { userState, loading } = useNavigationUser();
+  const enquiries = useEnquiryCount(userState, loading);
   const demoIdentity = getDemoPresentationIdentity(userState.activeCompany);
   const displayName = demoIdentity?.name ?? userState.fullName;
   const firstName = displayName.trim().split(/\s+/)[0] || "there";
@@ -66,7 +68,7 @@ export default function Home() {
         {userState.permissions.includes("settings.manage") || userState.role === "company_admin" || userState.role === "administrator" ? <SubscriptionBanner /> : null}
 
         <ConnectFleet />
-        <NotificationCentre />
+        <NotificationCentre showWebsiteEnquiries={enquiries.allowed} newWebsiteEnquiries={enquiries.newCount} />
 
         <WorkdayShortcuts userState={userState} loading={loading} />
 

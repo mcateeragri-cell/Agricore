@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 
 import { getAuthenticatedUserContext } from "@/lib/auth/require-permission";
 import { createSupabaseAdmin } from "@/lib/payments/supabase-admin";
-import { canViewWebsiteEnquiries } from "@/lib/website-enquiries/access";
+import { canViewWebsiteEnquiries, canAccessWebsiteEnquiryBranch } from "@/lib/website-enquiries/access";
 import {
   cleanWebsiteEmail,
   cleanWebsiteText,
@@ -54,7 +54,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       .eq("company_id", auth.companyId)
       .maybeSingle();
     if (enquiryError) throw new Error(enquiryError.message);
-    if (!enquiry) return NextResponse.json({ error: "Enquiry not found." }, { status: 404 });
+    if (!enquiry || !canAccessWebsiteEnquiryBranch(auth, enquiry.branch_id)) return NextResponse.json({ error: "Enquiry not found." }, { status: 404 });
 
     if (enquiry.status === "accepted" && enquiry.accepted_job_id) {
       const { data: existingJob } = await admin
@@ -85,10 +85,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     }
     if (!branchId) return NextResponse.json({ error: "No active branch is available for this company." }, { status: 409 });
 
-    const allowedBranchIds = auth.operationsScope === "company"
-      ? null
-      : new Set(auth.accessibleOperationalBranchIds);
-    if (allowedBranchIds && !allowedBranchIds.has(branchId)) {
+    if (!canAccessWebsiteEnquiryBranch(auth, branchId)) {
       return NextResponse.json({ error: "This enquiry belongs to a depot outside your operational access." }, { status: 403 });
     }
 
