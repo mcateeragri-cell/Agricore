@@ -25,3 +25,12 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 .vscode/*.zip
+
+# Local archives and sensitive files
+*.zip
+*.jks
+*.keystore
+keystore.properties
+.env*
+!.env.example
+**/supabase/.temp/
