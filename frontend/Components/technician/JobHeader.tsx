@@ -14,23 +14,23 @@ export default function JobHeader({
   scheduledEnd,
 }: JobHeaderProps) {
   return (
-    <header className="overflow-hidden rounded-[2rem] border border-emerald-900/20 bg-gradient-to-br from-[#0b4b38] via-[#0d5a43] to-[#103d2e] text-white shadow-xl">
-      <div className="p-5 sm:p-7">
+    <header className="overflow-hidden rounded-2xl border border-emerald-900/20 bg-[#103d2e] text-white shadow-sm">
+      <div className="p-4 sm:p-5">
         <p className="text-xs font-black uppercase tracking-[0.18em] text-emerald-200">
           {jobNumber}
         </p>
-        <h1 className="mt-2 text-3xl font-black tracking-tight">
+        <h1 className="mt-2 text-2xl font-bold tracking-tight">
           {customerName}
         </h1>
         <p className="mt-1 text-base font-bold text-emerald-100">
           {machineName}
         </p>
 
-        <div className="mt-5 rounded-2xl border border-white/10 bg-white/10 px-4 py-4 backdrop-blur">
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/15 pt-3">
           <p className="text-xs font-black uppercase tracking-wide text-emerald-200">
             Scheduled
           </p>
-          <p className="mt-1 text-lg font-black">
+          <p className="text-sm font-semibold">
             {formatRange(scheduledStart, scheduledEnd)}
           </p>
         </div>

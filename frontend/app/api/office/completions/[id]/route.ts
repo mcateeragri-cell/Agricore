@@ -1,3 +1,6 @@
+import { requireApiModule } from "@/lib/modules/api-access";
+import { createSupabaseAdmin } from "@/lib/payments/supabase-admin";
+import { reviewDecisionBlock, sameVersion, safePhotoPath, safeSignatureData, reviewStatus } from "@/lib/service/office-review";
 import { NextRequest, NextResponse } from "next/server";
 
 import {
@@ -20,6 +23,8 @@ type DecisionBody = {
   action?: DecisionAction;
   officeNotes?: string;
   rejectionReason?: string;
+  expectedCompletionVersion?: string; expectedJobVersion?: string;
+  scope?: {companyId?:string;branchId?:string|null};
 };
 
 type CompletionRow = {
@@ -62,7 +67,6 @@ type CompletionRow = {
   rejected_at: string | null;
 
   reviewed_by: string | null;
-  reviewer_name: string | null;
 
   created_at: string;
   updated_at: string;
@@ -71,6 +75,8 @@ type CompletionRow = {
 type JobRow = {
   id: string;
   job_number: string;
+  branch_id: string;
+  updated_at: string;
   status: string;
   priority: string;
   fault_reported: string | null;
@@ -85,7 +91,7 @@ type JobRow = {
 
 type CustomerRow = {
   id: string;
-  name: string;
+  business_name: string|null;
   contact_name: string | null;
   phone: string | null;
   email: string | null;
@@ -137,6 +143,7 @@ export async function GET(
   _request: NextRequest,
   context: RouteContext,
 ) {
+  const gate=await requireApiModule("jobs");if(gate)return gate;
   try {
     const { id } = await context.params;
 
@@ -160,7 +167,7 @@ export async function GET(
     const result = await loadCompletionDetail(
       auth.supabase,
       id,
-      auth.companyId,
+      auth.companyId, auth.branchIds,
     );
 
     if (!result) {
@@ -180,6 +187,7 @@ export async function GET(
           email: auth.user!.email ?? "",
           role: auth.role,
         },
+        companyId:auth.companyId,branchId:auth.branchId,canDecide:auth.canDecide,canInvoice:auth.canInvoice&&auth.financeBranchIds.includes(result.job.branchId),
         ...result,
       },
       {
@@ -210,6 +218,7 @@ export async function POST(
   request: NextRequest,
   context: RouteContext,
 ) {
+  const gate=await requireApiModule("jobs");if(gate)return gate;
   try {
     const { id } = await context.params;
 
@@ -221,6 +230,7 @@ export async function POST(
       return authError;
     }
 
+    if(!auth.canDecide)return NextResponse.json({error:"You may view but not decide completion reviews."},{status:403});
     if (!id) {
       return NextResponse.json(
         {
@@ -243,12 +253,15 @@ export async function POST(
       );
     }
 
+    if(!body||typeof body!=="object"||body.scope?.companyId!==auth.companyId||body.scope?.branchId!==auth.branchId)
+      return NextResponse.json({error:"The company or depot changed. Reopen this review."},{status:409});
     const action = body.action;
     const officeNotes = cleanText(body.officeNotes);
     const rejectionReason = cleanText(
       body.rejectionReason,
     );
 
+    if(officeNotes.length>5000||rejectionReason.length>5000)return NextResponse.json({error:"Review notes must be 5,000 characters or fewer."},{status:400});
     if (action !== "approve" && action !== "reject") {
       return NextResponse.json(
         {
@@ -298,24 +311,15 @@ export async function POST(
     const existingCompletion =
       completionData as CompletionRow;
 
-    const currentStatus = normaliseStatus(
-      existingCompletion.status,
-    );
+    const job=await loadScopedJob(auth.supabase,existingCompletion.job_id,auth.companyId,auth.branchIds);
+    if(!job)return NextResponse.json({error:"Completion not found in the selected depot."},{status:404});
+    if(!sameVersion(existingCompletion.updated_at,body.expectedCompletionVersion)||!sameVersion(job.updated_at,body.expectedJobVersion))
+      return NextResponse.json({error:"The submission or job changed. Refresh before deciding."},{status:409});
+    const checks=await reviewChecks(auth.companyId,job,existingCompletion);
+    if(checks.block)return NextResponse.json({error:checks.block},{status:409});
+    if(action==="approve"&&!submissionEvidence(existingCompletion))return NextResponse.json({error:"Required completion evidence or checks are missing. Return the submission for correction."},{status:409});
 
-    if (currentStatus !== "submitted") {
-      return NextResponse.json(
-        {
-          error:
-            currentStatus === "approved"
-              ? "This job completion has already been approved."
-              : currentStatus === "rejected"
-                ? "This job completion has already been rejected."
-                : "Only submitted completions can be reviewed.",
-        },
-        { status: 409 },
-      );
-    }
-
+    if(!(await decisionRowsComplete(auth.supabase,auth.companyId,job.id)))return NextResponse.json({error:"The evidence records are incomplete or unavailable. Refresh before reviewing."},{status:409});
     const now = new Date().toISOString();
 
     if (action === "approve") {
@@ -324,7 +328,7 @@ export async function POST(
           supabase: auth.supabase,
           completion: existingCompletion,
           reviewerId: auth.user!.id,
-          reviewerName: auth.fullName,
+          job,
           officeNotes,
           reviewedAt: now,
           companyId: auth.companyId,
@@ -352,7 +356,7 @@ export async function POST(
         supabase: auth.supabase,
         completion: existingCompletion,
         reviewerId: auth.user!.id,
-        reviewerName: auth.fullName,
+        job,
         officeNotes,
         rejectionReason,
         reviewedAt: now,
@@ -398,7 +402,9 @@ async function loadCompletionDetail(
   >["supabase"],
   completionId: string,
   companyId: string,
+  branchIds:string[],
 ) {
+  if(!branchIds.length)return null;
   const {
     data: completionData,
     error: completionError,
@@ -420,40 +426,9 @@ async function loadCompletionDetail(
   const completion =
     completionData as CompletionRow;
 
-  const {
-    data: jobData,
-    error: jobError,
-  } = await supabase
-    .from("jobs")
-    .select(`
-      id,
-      job_number,
-      status,
-      priority,
-      fault_reported,
-      diagnosis,
-      work_carried_out,
-      internal_notes,
-      machine_hours,
-      invoice_status,
-      customer_id,
-      machine_id
-    `)
-    .eq("id", completion.job_id)
-    .eq("company_id", companyId)
-    .maybeSingle();
-
-  if (jobError) {
-    throw new Error(jobError.message);
-  }
-
-  if (!jobData) {
-    throw new Error(
-      "The job associated with this completion could not be found.",
-    );
-  }
-
-  const job = jobData as JobRow;
+  const job=await loadScopedJob(supabase,completion.job_id,companyId,branchIds);
+  if(!job||!reviewStatus(completion.status))return null;
+  const checks=await reviewChecks(companyId,job,completion);
 
   const [
     customerResult,
@@ -467,7 +442,7 @@ async function loadCompletionDetail(
           .from("customers")
           .select(`
             id,
-            name,
+            business_name,
             contact_name,
             phone,
             email
@@ -512,7 +487,7 @@ async function loadCompletionDetail(
         hourly_rate,
         description,
         entry_status
-      `)
+      `,{count:"exact"})
       .eq("job_id", job.id)
       .eq("company_id", companyId)
       .order("labour_date", {
@@ -523,7 +498,7 @@ async function loadCompletionDetail(
       }),
 
     supabase
-      .from("job_parts")
+      .from("job_parts_used")
       .select(`
         id,
         job_id,
@@ -534,7 +509,7 @@ async function loadCompletionDetail(
         unit_price,
         supplier,
         notes
-      `)
+      `,{count:"exact"})
       .eq("job_id", job.id)
       .eq("company_id", companyId)
       .order("created_at", {
@@ -549,7 +524,7 @@ async function loadCompletionDetail(
         file_path,
         caption,
         created_at
-      `)
+      `,{count:"exact"})
       .eq("job_id", job.id)
       .eq("company_id", companyId)
       .order("created_at", {
@@ -652,20 +627,18 @@ async function loadCompletionDetail(
     };
   });
 
-  const photos = photoRows.map((photo) => ({
+  const photos = await Promise.all(photoRows.map(async(photo) => ({
     id: photo.id,
     filePath: photo.file_path,
     caption: photo.caption ?? "",
     createdAt: photo.created_at,
-    url: getPhotoUrl(
-      supabase,
-      photo.file_path,
-    ),
-  }));
+    url: await getPhotoUrl(companyId,job.id,photo.file_path),
+  })));
 
+  const completeRows=labourResult.count===labourRows.length&&partsResult.count===partRows.length&&photosResult.count===photoRows.length&&await decisionRowsComplete(supabase,companyId,job.id);
   const totals = {
     labourHours: roundNumber(
-      labourEntries.reduce(
+      labourEntries.filter(entry=>normaliseStatus(entry.entryStatus)!=="running").reduce(
         (total, entry) =>
           total + safeNumber(entry.hours),
         0,
@@ -673,7 +646,7 @@ async function loadCompletionDetail(
     ),
 
     labourValue: roundMoney(
-      labourEntries.reduce(
+      labourEntries.filter(entry=>normaliseStatus(entry.entryStatus)!=="running").reduce(
         (total, entry) =>
           total +
           safeNumber(entry.hours) *
@@ -700,8 +673,11 @@ async function loadCompletionDetail(
   };
 
   return {
+    decisionBlock:checks.block||(!completeRows?"Evidence records are incomplete. Review the full job before making a decision.":""),
+    evidenceComplete:submissionEvidence(completion)&&completeRows,
+    linkedInvoiceExists:checks.hasInvoice,jobVersion:job.updated_at,
     job: {
-      id: job.id,
+      id: job.id, branchId:job.branch_id,
       jobNumber: job.job_number,
       status: job.status,
       priority: job.priority,
@@ -721,7 +697,7 @@ async function loadCompletionDetail(
     customer: customer
       ? {
           id: customer.id,
-          name: customer.name,
+          name: customer.business_name||customer.contact_name||"Unnamed customer",
           contactName:
             customer.contact_name ?? "",
           phone: customer.phone ?? "",
@@ -752,202 +728,54 @@ async function loadCompletionDetail(
   };
 }
 
-async function approveCompletion({
-  supabase,
-  completion,
-  reviewerId,
-  reviewerName,
-  officeNotes,
-  reviewedAt,
-  companyId,
-}: {
-  supabase: Awaited<
-    ReturnType<typeof getOfficeAuth>
-  >["supabase"];
-  completion: CompletionRow;
-  reviewerId: string;
-  reviewerName: string;
-  officeNotes: string;
-  reviewedAt: string;
-  companyId: string;
-}) {
-  const completionUpdate = {
-    status: "approved",
-    office_notes: officeNotes,
-    rejection_reason: "",
-    reviewed_by: reviewerId,
-    reviewer_name: reviewerName,
-    reviewed_at: reviewedAt,
-    approved_at: reviewedAt,
-    rejected_at: null,
-    updated_at: reviewedAt,
-  };
-
-  const {
-    data: updatedCompletion,
-    error: completionError,
-  } = await supabase
-    .from("job_completions")
-    .update(completionUpdate)
-    .eq("id", completion.id)
-    .eq("company_id", companyId)
-    .eq("status", "submitted")
-    .select("*")
-    .maybeSingle();
-
-  if (completionError) {
-    throw new Error(completionError.message);
-  }
-
-  if (!updatedCompletion) {
-    throw new Error(
-      "The completion changed before it could be approved. Refresh the page and try again.",
-    );
-  }
-
-  const {
-    error: jobUpdateError,
-  } = await supabase
-    .from("jobs")
-    .update({
-      invoice_status: "ready",
-      status: "completed",
-      diagnosis: completion.diagnosis ?? "",
-      work_carried_out:
-        completion.work_carried_out ?? "",
-      updated_at: reviewedAt,
-    })
-    .eq("id", completion.job_id)
-    .eq("company_id", companyId);
-
-  if (jobUpdateError) {
-    await rollbackCompletionDecision(
-      supabase,
-      completion,
-      companyId,
-    );
-
-    throw new Error(
-      `The completion was reviewed, but the job could not be marked invoice-ready: ${jobUpdateError.message}`,
-    );
-  }
-
-  return updatedCompletion as CompletionRow;
+type OfficeClient=Awaited<ReturnType<typeof getOfficeAuth>>["supabase"];
+async function loadScopedJob(supabase:OfficeClient,jobId:string,companyId:string,branchIds:string[]):Promise<JobRow|null>{
+  if(!branchIds.length)return null;
+  const {data,error}=await supabase.from("jobs").select("id,job_number,branch_id,updated_at,status,priority,fault_reported,diagnosis,work_carried_out,internal_notes,machine_hours,invoice_status,customer_id,machine_id").eq("id",jobId).eq("company_id",companyId).in("branch_id",branchIds).maybeSingle();
+  if(error)throw new Error(error.message);return data as JobRow|null;
 }
-
-async function rejectCompletion({
-  supabase,
-  completion,
-  reviewerId,
-  reviewerName,
-  officeNotes,
-  rejectionReason,
-  reviewedAt,
-  companyId,
-}: {
-  supabase: Awaited<
-    ReturnType<typeof getOfficeAuth>
-  >["supabase"];
-  completion: CompletionRow;
-  reviewerId: string;
-  reviewerName: string;
-  officeNotes: string;
-  rejectionReason: string;
-  reviewedAt: string;
-  companyId: string;
-}) {
-  const {
-    data: updatedCompletion,
-    error: completionError,
-  } = await supabase
-    .from("job_completions")
-    .update({
-      status: "rejected",
-      office_notes: officeNotes,
-      rejection_reason: rejectionReason,
-      reviewed_by: reviewerId,
-      reviewer_name: reviewerName,
-      reviewed_at: reviewedAt,
-      approved_at: null,
-      rejected_at: reviewedAt,
-      updated_at: reviewedAt,
-    })
-    .eq("id", completion.id)
-    .eq("company_id", companyId)
-    .eq("status", "submitted")
-    .select("*")
-    .maybeSingle();
-
-  if (completionError) {
-    throw new Error(completionError.message);
-  }
-
-  if (!updatedCompletion) {
-    throw new Error(
-      "The completion changed before it could be rejected. Refresh the page and try again.",
-    );
-  }
-
-  const {
-    error: jobUpdateError,
-  } = await supabase
-    .from("jobs")
-    .update({
-      invoice_status: "not_ready",
-      status: "in_progress",
-      updated_at: reviewedAt,
-    })
-    .eq("id", completion.job_id)
-    .eq("company_id", companyId);
-
-  if (jobUpdateError) {
-    await rollbackCompletionDecision(
-      supabase,
-      completion,
-      companyId,
-    );
-
-    throw new Error(
-      `The completion was rejected, but the job could not be reopened: ${jobUpdateError.message}`,
-    );
-  }
-
-  return updatedCompletion as CompletionRow;
+// Scoped job access was verified with the signed-in client; narrowly check existence of invoice and running labour, not other records.
+async function reviewChecks(companyId:string,job:JobRow,completion:CompletionRow){
+  const admin=createSupabaseAdmin();
+  const [invoices,running]=await Promise.all([
+    admin.from("invoices").select("id").eq("company_id",companyId).eq("job_id",job.id).or("status.is.null,status.neq.void").limit(1),
+    admin.from("job_labour_entries").select("id").eq("company_id",companyId).eq("job_id",job.id).eq("entry_status","running").limit(1)
+  ]);
+  if(invoices.error||running.error)throw new Error("Unable to verify invoice or labour status.");
+  const hasInvoice=!!invoices.data?.length;
+  return {hasInvoice,block:reviewDecisionBlock({completion:completion.status,job:job.status,invoice:job.invoice_status,hasInvoice,runningLabour:!!running.data?.length})};
 }
-
-async function rollbackCompletionDecision(
-  supabase: Awaited<
-    ReturnType<typeof getOfficeAuth>
-  >["supabase"],
-  completion: CompletionRow,
-  companyId: string,
-) {
-  const {
-    error: rollbackError,
-  } = await supabase
-    .from("job_completions")
-    .update({
-      status: completion.status,
-      office_notes: completion.office_notes,
-      rejection_reason:
-        completion.rejection_reason,
-      reviewed_by: completion.reviewed_by,
-      reviewer_name:
-        completion.reviewer_name,
-      reviewed_at: completion.reviewed_at,
-      approved_at: completion.approved_at,
-      rejected_at: completion.rejected_at,
-      updated_at: completion.updated_at,
-    })
-    .eq("id", completion.id)
-    .eq("company_id", companyId);
-
-  if (rollbackError) {
-    console.error(
-      "Unable to roll back completion decision:",
-      rollbackError,
-    );
+function submissionEvidence(c:CompletionRow){
+  return !!(c.diagnosis?.trim()&&c.work_carried_out?.trim()&&c.customer_name?.trim()&&c.customer_confirmation&&(safeSignatureData(c.signature_data_url)||c.signature_storage_path?.trim())&&c.machine_tested&&c.guards_fitted&&c.area_left_tidy&&c.photos_checked&&c.parts_checked&&c.labour_checked);
+}
+// Verify that the signed-in view covers all records for the already authorised job.
+async function decisionRowsComplete(supabase:OfficeClient,companyId:string,jobId:string){
+  const admin=createSupabaseAdmin();
+  const results=await Promise.all(["job_labour_entries","job_parts_used","job_photos"].map(async(table)=>{
+    const [visible,actual]=await Promise.all([supabase,admin].map(client=>client.from(table).select("id",{count:"exact",head:true}).eq("company_id",companyId).eq("job_id",jobId)));
+    return !visible.error&&!actual.error&&typeof actual.count==="number"&&visible.count===actual.count&&actual.count<=1000;
+  }));
+  return results.every(Boolean);
+}
+type DecisionInput={supabase:OfficeClient;completion:CompletionRow;job:JobRow;reviewerId:string;officeNotes:string;reviewedAt:string;companyId:string};
+async function approveCompletion(input:DecisionInput){return commitDecision(input,"approved","");}
+async function rejectCompletion(input:DecisionInput&{rejectionReason:string}){return commitDecision(input,"rejected",input.rejectionReason);}
+async function commitDecision({supabase,completion,job,reviewerId,officeNotes,reviewedAt,companyId}:DecisionInput,status:"approved"|"rejected",rejectionReason:string){
+  const approval=status==="approved";
+  const update={status,office_notes:officeNotes,rejection_reason:rejectionReason,reviewed_by:reviewerId,reviewed_at:reviewedAt,approved_at:approval?reviewedAt:null,rejected_at:approval?null:reviewedAt,updated_at:reviewedAt};
+  const {data:reviewed,error}=await supabase.from("job_completions").update(update).eq("company_id",companyId).eq("id",completion.id).eq("job_id",job.id).eq("status","submitted").eq("updated_at",completion.updated_at).select("*").maybeSingle();
+  if(error||!reviewed)throw new Error("The completion could not be saved or has changed. Refresh before retrying.");
+  const jobUpdate=approval?{invoice_status:"ready",status:"completed",diagnosis:completion.diagnosis??"",work_carried_out:completion.work_carried_out??"",updated_at:reviewedAt}:{invoice_status:"not_ready",status:"in_progress",updated_at:reviewedAt};
+  let query=supabase.from("jobs").update(jobUpdate).eq("id",job.id).eq("company_id",companyId).eq("branch_id",job.branch_id).eq("status",job.status).eq("updated_at",job.updated_at);
+  query=job.invoice_status===null?query.is("invoice_status",null):query.eq("invoice_status",job.invoice_status);
+  const result=await query.select("id").maybeSingle();
+  if(result.error)throw new Error("Review saved but job update could not be verified. Refresh and reconcile the job and review before taking another action.");
+  if(!result.data){
+    // Confirmed zero updated job rows. Revert only the precise review version, never a subsequent decision.
+    const rollback=await supabase.from("job_completions").update({status:completion.status,office_notes:completion.office_notes,rejection_reason:completion.rejection_reason,reviewed_by:completion.reviewed_by,reviewed_at:completion.reviewed_at,approved_at:completion.approved_at,rejected_at:completion.rejected_at}).eq("id",completion.id).eq("company_id",companyId).eq("status",status).eq("updated_at",reviewed.updated_at).select("id").maybeSingle();
+    throw new Error(rollback.error||!rollback.data?"The job changed and the review could not be reverted. Reconcile both records before continuing.":"The job changed before the review could finish. The review was reverted; refresh.");
   }
+  return reviewed as CompletionRow;
 }
 
 function getAuthErrorResponse(
@@ -1008,7 +836,7 @@ function mapCompletion(
     ),
 
     signatureDataUrl:
-      completion.signature_data_url,
+      safeSignatureData(completion.signature_data_url)||null,
     signatureStoragePath:
       completion.signature_storage_path,
 
@@ -1060,29 +888,10 @@ function mapCompletion(
   };
 }
 
-function getPhotoUrl(
-  supabase: Awaited<
-    ReturnType<typeof getOfficeAuth>
-  >["supabase"],
-  filePath: string,
-) {
-  if (!filePath) {
-    return "";
-  }
-
-  if (
-    filePath.startsWith("http://") ||
-    filePath.startsWith("https://") ||
-    filePath.startsWith("data:")
-  ) {
-    return filePath;
-  }
-
-  const { data } = supabase.storage
-    .from("job-photos")
-    .getPublicUrl(filePath);
-
-  return data.publicUrl;
+async function getPhotoUrl(companyId:string,jobId:string,filePath:string){
+  if(!safePhotoPath(filePath,companyId,jobId))return "";
+  const {data,error}=await createSupabaseAdmin().storage.from("job-photos").createSignedUrl(filePath,300);
+  return error?"":data?.signedUrl??"";
 }
 
 function buildMachineName(

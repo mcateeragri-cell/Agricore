@@ -1,3 +1,6 @@
+import { completeVisibleRows, persistedLinesMatch, validNumber, prepareLine, preparedTotals, preparationFingerprint, readDraftOptions, type PreparedLine } from "@/lib/service/invoice-preparation";
+import { createSupabaseAdmin } from "@/lib/payments/supabase-admin";
+import { invoiceReviewBlock,isInvoiceStatusEditable,normaliseOfficeStatus } from "@/lib/service/office-review";
 import { requireApiModule } from "@/lib/modules/api-access";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -16,15 +19,22 @@ type RouteContext = {
 };
 
 type CreateInvoiceBody = {
+  scope?: {companyId:string;branchId:string|null;financeBranchId:string|null};
+  mode?: "preview"|"create";
+  expectedFingerprint?: string;
+  confirmed?: boolean;
   vatRate?: number;
-  paymentTerms?: string;
   dueInDays?: number;
   includeZeroValueWorkDescription?: boolean;
+  travelCharge?:number;
+  calloutCharge?:number;
 };
 
 type JobRow = {
   id: string;
   job_number: string;
+  branch_id:string;
+  updated_at:string;
   status: string;
   invoice_status: string | null;
   customer_id: string | null;
@@ -85,28 +95,13 @@ type PartRow = {
   notes: string | null;
 };
 
-type InvoiceItemInsert = {
-  invoice_id?: string;
-  item_type:
-    | "labour"
-    | "part"
-    | "callout"
-    | "travel"
-    | "other";
-  source_id: string | null;
-  description: string;
-  quantity: number;
-  unit_price: number;
-  line_total: number;
-  sort_order: number;
-};
-
 export async function POST(
   request: NextRequest,
   context: RouteContext,
 ) {
   const moduleGate = await requireApiModule("invoices");
   if (moduleGate) return moduleGate;
+  const jobsGate=await requireApiModule("jobs");if(jobsGate)return jobsGate;
 
   try {
     const { jobId } = await context.params;
@@ -123,7 +118,7 @@ export async function POST(
       );
     }
 
-    if (!auth.canReview) {
+    if (!auth.canInvoice) {
       return NextResponse.json(
         {
           error:
@@ -162,38 +157,11 @@ export async function POST(
       );
     }
 
-    const {
-      data: existingInvoice,
-      error: existingInvoiceError,
-    } = await auth.supabase
-      .from("invoices")
-      .select(`
-        id,
-        invoice_number,
-        status,
-        total
-      `)
-      .eq("job_id", jobId)
-      .eq("company_id", auth.companyId)
-      .neq("status", "void")
-      .maybeSingle();
-
-    if (existingInvoiceError) {
-      throw new Error(
-        existingInvoiceError.message,
-      );
-    }
-
-    if (existingInvoice) {
-      return NextResponse.json(
-        {
-          error:
-            "An invoice already exists for this job.",
-          invoice: existingInvoice,
-        },
-        { status: 409 },
-      );
-    }
+    if(!body||typeof body!=="object"||body.scope?.companyId!==auth.companyId||body.scope?.branchId!==auth.branchId||body.scope?.financeBranchId!==auth.financeBranchId)
+      return NextResponse.json({error:"The workspace changed. Reopen the job before preparing an invoice."},{status:409});
+    if(body.mode!=="preview"&&body.mode!=="create")return NextResponse.json({error:"Prepare and review the invoice before creating a draft."},{status:400});
+    if(body.mode==="create"&&(body.confirmed!==true||typeof body.expectedFingerprint!=="string"||! /^[a-f0-9]{64}$/.test(body.expectedFingerprint)))return NextResponse.json({error:"An explicit confirmation of a current invoice preview is required."},{status:409});
+    if(!auth.branchIds.length||!auth.financeBranchIds.length)return NextResponse.json({error:"No operational and finance depot access for invoicing."},{status:403});
 
     const {
       data: jobData,
@@ -203,6 +171,7 @@ export async function POST(
       .select(`
         id,
         job_number,
+        branch_id,updated_at,
         status,
         invoice_status,
         customer_id,
@@ -214,6 +183,7 @@ export async function POST(
       `)
       .eq("id", jobId)
       .eq("company_id", auth.companyId)
+      .in("branch_id",auth.branchIds)
       .maybeSingle();
 
     if (jobError) {
@@ -244,25 +214,23 @@ export async function POST(
       );
     }
 
-    if (
-      normaliseStatus(job.invoice_status) !==
-      "ready"
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "This job is not marked as ready for invoicing.",
-        },
-        { status: 409 },
-      );
+    if(!auth.financeBranchIds.includes(job.branch_id))return NextResponse.json({error:"The job's depot is outside your active finance scope."},{status:403});
+    const admin=createSupabaseAdmin();
+    // Narrow existence check after the signed-in scoped job lookup. Visibility of another linked invoice cannot allow a duplicate.
+    const existingCheck=await admin.from("invoices").select("id").eq("job_id",jobId).eq("company_id",auth.companyId).or("status.is.null,status.neq.void").limit(2);
+    if(existingCheck.error)throw new Error("Unable to verify existing invoices.");
+    if(existingCheck.data?.length){
+      const existing=await auth.supabase.from("invoices").select("id,invoice_number,status,total").eq("id",existingCheck.data[0].id).eq("company_id",auth.companyId).in("branch_id",auth.financeBranchIds).maybeSingle();
+      return NextResponse.json({error:"An invoice already exists for this job.",...(existing.error||!existing.data?{}:{invoice:existing.data})},{status:409});
     }
+    if(!isInvoiceStatusEditable(job.invoice_status))return NextResponse.json({error:"This job already has a progressed invoice status. Reconcile it before creating a draft."},{status:409});
 
     const [
       customerResult,
       machineResult,
       completionResult,
       labourResult,
-      partsResult,
+      partsResult,settingsResult,actualLabour,actualParts,travelCount,activeTravel,
     ] = await Promise.all([
       job.customer_id
         ? auth.supabase
@@ -298,7 +266,7 @@ export async function POST(
             error: null,
           }),
 
-      auth.supabase
+      admin
         .from("job_completions")
         .select(`
           id,
@@ -308,15 +276,12 @@ export async function POST(
           work_carried_out,
           technician_name,
           customer_name,
-          approved_at
+          approved_at,
+          updated_at
         `)
         .eq("job_id", jobId)
         .eq("company_id", auth.companyId)
-        .eq("status", "approved")
-        .order("approved_at", {
-          ascending: false,
-        })
-        .limit(1)
+
         .maybeSingle(),
 
       auth.supabase
@@ -331,7 +296,7 @@ export async function POST(
           hourly_rate,
           description,
           entry_status
-        `)
+        `,{count:"exact"})
         .eq("job_id", jobId)
         .eq("company_id", auth.companyId)
         .order("labour_date", {
@@ -339,7 +304,7 @@ export async function POST(
         })
         .order("start_time", {
           ascending: true,
-        }),
+        }).order("id"),
 
       auth.supabase
         .from("job_parts_used")
@@ -350,12 +315,17 @@ export async function POST(
           quantity,
           unit_price,
           notes
-        `)
+        `,{count:"exact"})
         .eq("job_id", jobId)
         .eq("company_id", auth.companyId)
         .order("created_at", {
           ascending: true,
-        }),
+        }).order("id"),
+      admin.from("company_settings").select("default_tax_rate,payment_terms_days,currency_code,tax_name").eq("company_id",auth.companyId).maybeSingle(),
+      admin.from("job_labour_entries").select("id",{count:"exact",head:true}).eq("company_id",auth.companyId).eq("job_id",jobId),
+      admin.from("job_parts_used").select("id",{count:"exact",head:true}).eq("company_id",auth.companyId).eq("job_id",jobId),
+      admin.from("job_travel_sessions").select("id",{count:"exact",head:true}).eq("company_id",auth.companyId).eq("job_id",jobId),
+      admin.from("job_travel_sessions").select("id").eq("company_id",auth.companyId).eq("job_id",jobId).eq("status","in_progress").limit(1),
     ]);
 
     if (customerResult.error) {
@@ -388,6 +358,14 @@ export async function POST(
       );
     }
 
+    if(settingsResult.error||actualLabour.error||actualParts.error||travelCount.error||activeTravel.error||travelCount.count===null)throw new Error("Unable to verify company billing defaults or complete job records.");
+    if(activeTravel.data?.length)return NextResponse.json({error:"An active travel session remains on this job. Finish or reconcile travel before preparing an invoice."},{status:409});
+    const defaults={vatRate:settingsResult.data?.default_tax_rate??20,dueInDays:settingsResult.data?.payment_terms_days??7};
+    const options=readDraftOptions(body,defaults);
+    if(!options)return NextResponse.json({error:"Enter valid tax, payment terms and non-negative additional charges."},{status:400});
+    const taxName=cleanText(settingsResult.data?.tax_name)||"VAT";
+    const currencyCode=cleanText(settingsResult.data?.currency_code)||"GBP";
+    const defaultsFallback=settingsResult.data?.default_tax_rate==null||settingsResult.data?.payment_terms_days==null;
     const customer = customerResult.data
       ? (customerResult.data as CustomerRow)
       : null;
@@ -432,6 +410,16 @@ export async function POST(
       ? (completionResult.data as CompletionRow)
       : null;
 
+    const reviewBlock=invoiceReviewBlock(completion?completion.status:null);
+    if(reviewBlock)return NextResponse.json({error:reviewBlock},{status:409});
+    if(completion&&normaliseOfficeStatus(job.invoice_status)!=="ready")return NextResponse.json({error:"The approved submission and job are not both invoice-ready. Reconcile the review."},{status:409});
+    // Manually completed office jobs without a submission retain their manual invoicing path.
+    if(!completeVisibleRows(labourResult.count,(labourResult.data??[]).length,actualLabour.count)||!completeVisibleRows(partsResult.count,(partsResult.data??[]).length,actualParts.count))
+      return NextResponse.json({error:"Labour or parts records are incomplete. Review the entire job before invoicing."},{status:409});
+    const running=await admin.from("job_labour_entries").select("id").eq("company_id",auth.companyId).eq("job_id",jobId).eq("entry_status","running").limit(1);
+    if(running.error)throw new Error("Unable to verify labour timers.");
+    if(running.data?.length)return NextResponse.json({error:"Stop all running labour timers before invoicing."},{status:409});
+
     const labourEntries =
       (labourResult.data ??
         []) as LabourRow[];
@@ -439,184 +427,34 @@ export async function POST(
     const parts =
       (partsResult.data ?? []) as PartRow[];
 
-    const invoiceItems: InvoiceItemInsert[] =
-      [];
-
-    let sortOrder = 0;
-
-    const workDescription =
-      cleanText(
-        completion?.work_carried_out,
-      ) || cleanText(job.work_carried_out);
-
-    const diagnosis =
-      cleanText(completion?.diagnosis) ||
-      cleanText(job.diagnosis);
-
-    if (
-      body.includeZeroValueWorkDescription !==
-        false &&
-      workDescription
-    ) {
-      invoiceItems.push({
-        item_type: "other",
-        source_id: completion?.id ?? null,
-        description:
-          `Work carried out: ${workDescription}`,
-        quantity: 1,
-        unit_price: 0,
-        line_total: 0,
-        sort_order: sortOrder++,
-      });
+    const invoiceItems:PreparedLine[]=[];
+    const workDescription=cleanText(completion?.work_carried_out)||cleanText(job.work_carried_out);
+    const diagnosis=cleanText(completion?.diagnosis)||cleanText(job.diagnosis);
+    const addLine=(type:PreparedLine["item_type"],id:string|null,description:string,qty:unknown,rate:unknown)=>{
+      const line=prepareLine(type,id,description,qty,rate,invoiceItems.length);
+      if(!line)return false;
+      invoiceItems.push(line);return true;
+    };
+    if(options.includeZeroValueWorkDescription&&workDescription)addLine("other",completion?.id??null,"Work carried out: "+workDescription,1,0);
+    for(const labour of labourEntries){
+      if(normaliseStatus(labour.entry_status)!=="completed")return NextResponse.json({error:"A labour record is not marked completed. Review labour on the job card."},{status:409});
+      const description=[cleanText(labour.description)||"Engineering labour",cleanText(labour.engineer_name)?`Engineer: ${cleanText(labour.engineer_name)}`:"",labour.labour_date?`Date: ${formatDate(labour.labour_date)}`:""].filter(Boolean).join(" — ");
+      if(!addLine("labour",labour.id,description,labour.hours,labour.hourly_rate))return NextResponse.json({error:"A labour record has missing or invalid hours/rate. Correct it on the job card before invoicing."},{status:409});
     }
-
-    for (const labour of labourEntries) {
-      const hours = Math.max(
-        0,
-        safeNumber(labour.hours),
-      );
-
-      const hourlyRate = Math.max(
-        0,
-        safeNumber(labour.hourly_rate),
-      );
-
-      if (
-        normaliseStatus(labour.entry_status) ===
-          "running" ||
-        hours === 0
-      ) {
-        continue;
-      }
-
-      const descriptionParts = [
-        cleanText(labour.description) ||
-          "Engineering labour",
-        cleanText(labour.engineer_name)
-          ? `Engineer: ${cleanText(
-              labour.engineer_name,
-            )}`
-          : "",
-        labour.labour_date
-          ? `Date: ${formatDate(
-              labour.labour_date,
-            )}`
-          : "",
-      ].filter(Boolean);
-
-      invoiceItems.push({
-        item_type: "labour",
-        source_id: labour.id,
-        description:
-          descriptionParts.join(" — "),
-        quantity: hours,
-        unit_price: roundMoney(hourlyRate),
-        line_total: roundMoney(
-          hours * hourlyRate,
-        ),
-        sort_order: sortOrder++,
-      });
+    for(const part of parts){
+      const description=[cleanText(part.part_number),cleanText(part.description)||"Part supplied"].filter(Boolean).join(" — ");
+      if(!addLine("part",part.id,description,part.quantity,part.unit_price))return NextResponse.json({error:"A part has missing or invalid quantity/price. Correct it on the job card before invoicing."},{status:409});
     }
-
-    for (const part of parts) {
-      const quantity = Math.max(
-        0,
-        safeNumber(part.quantity),
-      );
-
-      const unitPrice = Math.max(
-        0,
-        safeNumber(part.unit_price),
-      );
-
-      if (quantity === 0) {
-        continue;
-      }
-
-      const partNumber = cleanText(
-        part.part_number,
-      );
-
-      const partDescription =
-        cleanText(part.description) ||
-        "Part supplied";
-
-      const description = partNumber
-        ? `${partNumber} — ${partDescription}`
-        : partDescription;
-
-      invoiceItems.push({
-        item_type: "part",
-        source_id: part.id,
-        description,
-        quantity,
-        unit_price: roundMoney(unitPrice),
-        line_total: roundMoney(
-          quantity * unitPrice,
-        ),
-        sort_order: sortOrder++,
-      });
-    }
-
-    const hasBillableItem =
-      invoiceItems.some(
-        (item) => item.line_total > 0,
-      );
-
-    if (!hasBillableItem) {
-      invoiceItems.push({
-        item_type: "other",
-        source_id: null,
-        description:
-          workDescription ||
-          "Engineering work completed",
-        quantity: 1,
-        unit_price: 0,
-        line_total: 0,
-        sort_order: sortOrder++,
-      });
-    }
-
-    const subtotal = roundMoney(
-      invoiceItems.reduce(
-        (total, item) =>
-          total + item.line_total,
-        0,
-      ),
-    );
-
-    const vatRate = clampNumber(
-      body.vatRate,
-      0,
-      100,
-      20,
-    );
-
-    const vatAmount = roundMoney(
-      subtotal * (vatRate / 100),
-    );
-
-    const total = roundMoney(
-      subtotal + vatAmount,
-    );
-
-    const issueDate = new Date();
-
-    const dueInDays = Math.round(
-      clampNumber(
-        body.dueInDays,
-        0,
-        365,
-        7,
-      ),
-    );
-
-    const dueDate = new Date(issueDate);
-
-    dueDate.setUTCDate(
-      dueDate.getUTCDate() + dueInDays,
-    );
-
+    if(options.travelCharge>0&&!addLine("travel",null,"Travel charge (office-entered)",1,options.travelCharge))return NextResponse.json({error:"Invalid travel charge."},{status:400});
+    if(options.calloutCharge>0&&!addLine("callout",null,"Call-out charge (office-entered)",1,options.calloutCharge))return NextResponse.json({error:"Invalid call-out charge."},{status:400});
+    const totals=preparedTotals(invoiceItems,options.vatRate);
+    if(!totals)return NextResponse.json({error:"Add billable labour, parts or an explicitly agreed charge. Check that totals are within supported limits."},{status:409});
+    const {subtotal,vatAmount,total}=totals;
+    const canCreate=subtotal>0;
+    const {vatRate,dueInDays}=options;
+    const issueDate=new Date();
+    const dueDate=new Date(issueDate);
+    dueDate.setUTCDate(dueDate.getUTCDate()+dueInDays);
     const machineName =
       buildMachineName(machine);
 
@@ -629,6 +467,31 @@ export async function POST(
         completion?.technician_name ?? "",
     });
 
+    const customerDisplayName=cleanText(customer.business_name)||cleanText(customer.contact_name);
+    const paymentTerms=`Payment due within ${dueInDays} days`;
+    const billingAddress=[customer.address,customer.postcode].filter(Boolean).join("\n");
+    const preview={
+      jobId:job.id,jobNumber:job.job_number,customerId:customer.id,customerName:customerDisplayName,
+      customerEmail:customer.email??"",billingAddress,machineName,notes,options,totals,items:invoiceItems,
+      issueDate:dateOnly(issueDate),dueDate:dateOnly(dueDate),paymentTerms,
+      currencyCode,taxName,defaultsFallback,travelSessions:travelCount.count,
+      completionStatus:completion?.status??null,canCreate,
+      scope:{companyId:auth.companyId,branchId:auth.branchId,financeBranchId:auth.financeBranchId},
+    };
+    const fingerprint=preparationFingerprint({preview,defaults:settingsResult.data,job,completion:completionResult.data,customer,machine,labourEntries,parts,userId:auth.user.id});
+    if(body.mode==="preview")return NextResponse.json({preview:{...preview,fingerprint}},{headers:{"Cache-Control":"no-store"}});
+    if(!canCreate)return NextResponse.json({error:"Add billable labour, parts or an agreed additional charge before creating a draft."},{status:409});
+    if(body.expectedFingerprint!==fingerprint)return NextResponse.json({error:"The job, billing settings, entries or preview options changed. Prepare the invoice again before saving.",code:"preview_changed"},{status:409});
+
+    // Refresh the source versions before any new draft is written.
+    const [latestJob,latestCompletion,latestInvoice]=await Promise.all([
+      auth.supabase.from("jobs").select("id").eq("id",job.id).eq("company_id",auth.companyId).eq("branch_id",job.branch_id).eq("updated_at",job.updated_at).maybeSingle(),
+      admin.from("job_completions").select("id,status,updated_at").eq("company_id",auth.companyId).eq("job_id",job.id).maybeSingle(),
+      admin.from("invoices").select("id").eq("company_id",auth.companyId).eq("job_id",job.id).or("status.is.null,status.neq.void").limit(1),
+    ]);
+    if(latestJob.error||latestCompletion.error||latestInvoice.error)throw new Error("Unable to reverify invoice source records.");
+    if(!latestJob.data||latestInvoice.data?.length||latestCompletion.data?.id!==completionResult.data?.id||latestCompletion.data?.status!==completionResult.data?.status||latestCompletion.data?.updated_at!==completionResult.data?.updated_at)
+      return NextResponse.json({error:"The invoice source or review changed. Refresh before preparing a new draft."},{status:409});
     const {
       data: invoiceNumber,
       error: invoiceNumberError,
@@ -647,11 +510,6 @@ export async function POST(
       );
     }
 
-    const customerDisplayName =
-      cleanText(customer?.business_name) ||
-      cleanText(customer?.contact_name) ||
-      cleanText(completion?.customer_name);
-
     const {
       data: invoice,
       error: invoiceError,
@@ -659,6 +517,7 @@ export async function POST(
       .from("invoices")
       .insert({
         company_id: auth.companyId,
+        branch_id:job.branch_id,
         invoice_number:
           invoiceNumber.trim(),
         job_id: job.id,
@@ -684,13 +543,11 @@ export async function POST(
         customer_phone:
           customer?.phone ?? "",
 
-        billing_address: "",
+        billing_address: billingAddress,
 
         notes,
 
-        payment_terms:
-          cleanText(body.paymentTerms) ||
-          `Payment due within ${dueInDays} days`,
+        payment_terms:paymentTerms,
 
         created_by: auth.user.id,
       })
@@ -720,41 +577,25 @@ export async function POST(
       .insert(itemRows)
       .select("*");
 
-    if (itemError) {
-      await auth.supabase
-        .from("invoices")
-        .delete()
-        .eq("id", invoice.id)
-        .eq("company_id", auth.companyId);
-
-      throw new Error(itemError.message);
+    const headerMatches=invoice.company_id===auth.companyId&&invoice.branch_id===job.branch_id&&invoice.job_id===job.id&&invoice.customer_id===customer.id&&invoice.status==="draft"&&validNumber(invoice.subtotal,9_999_999.99)===subtotal&&validNumber(invoice.vat_rate,100)===vatRate&&validNumber(invoice.vat_amount,9_999_999.99)===vatAmount&&validNumber(invoice.total,9_999_999.99)===total;
+    if(itemError||!headerMatches||!persistedLinesMatch(invoiceItems,insertedItems)){
+      // Do not delete on an uncertain insert response: it may have committed.
+      console.error("Draft invoice lines need reconciliation:",invoice.id,itemError);
+      return NextResponse.json({error:"A draft header was created, but its saved values or lines could not be verified. Open and reconcile the existing draft before sending or retrying.",code:"draft_needs_reconciliation",invoice:{id:invoice.id}},{status:409});
     }
 
-    const {
-      error: jobUpdateError,
-    } = await auth.supabase
-      .from("jobs")
-      .update({
-        invoice_status: "draft",
-        updated_at:
-          new Date().toISOString(),
-      })
-      .eq("id", job.id)
-      .eq("company_id", auth.companyId);
-
-    if (jobUpdateError) {
-      console.error(
-        "Invoice created, but job invoice status was not updated:",
-        jobUpdateError,
-      );
-    }
+    let jobUpdate=auth.supabase.from("jobs").update({invoice_status:"draft",updated_at:new Date().toISOString()}).eq("id",job.id).eq("company_id",auth.companyId).eq("branch_id",job.branch_id).eq("updated_at",job.updated_at).eq("status",job.status);
+    jobUpdate=job.invoice_status===null?jobUpdate.is("invoice_status",null):jobUpdate.eq("invoice_status",job.invoice_status);
+    const jobUpdateResult=await jobUpdate.select("id").maybeSingle();
+    if(jobUpdateResult.error||!jobUpdateResult.data)console.error("Draft invoice created, but job status needs reconciliation:",jobUpdateResult.error);
 
     return NextResponse.json(
       {
         success: true,
+        reconciliationRequired:!!(jobUpdateResult.error||!jobUpdateResult.data),
 
         message:
-          "Draft invoice created from the completed job.",
+          jobUpdateResult.error||!jobUpdateResult.data?"Draft invoice created; the job invoice status needs reconciliation.":"Draft invoice created from the completed job.",
 
         invoice: {
           ...invoice,
@@ -867,56 +708,6 @@ function cleanText(
   return typeof value === "string"
     ? value.trim()
     : "";
-}
-
-function safeNumber(
-  value: unknown,
-) {
-  if (
-    typeof value === "number" &&
-    Number.isFinite(value)
-  ) {
-    return value;
-  }
-
-  if (typeof value === "string") {
-    const parsed = Number(value);
-
-    return Number.isFinite(parsed)
-      ? parsed
-      : 0;
-  }
-
-  return 0;
-}
-
-function clampNumber(
-  value: unknown,
-  minimum: number,
-  maximum: number,
-  fallback: number,
-) {
-  if (
-    value === undefined ||
-    value === null ||
-    value === ""
-  ) {
-    return fallback;
-  }
-
-  return Math.min(
-    maximum,
-    Math.max(
-      minimum,
-      safeNumber(value),
-    ),
-  );
-}
-
-function roundMoney(
-  value: number,
-) {
-  return Math.round(value * 100) / 100;
 }
 
 function dateOnly(

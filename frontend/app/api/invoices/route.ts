@@ -178,12 +178,12 @@ export async function GET(
         paid_at,
         created_at,
         updated_at
-      `,
+      `, { count: "exact" },
     )
     .eq("company_id", auth.companyId)
     .order("created_at", {
       ascending: false,
-    });
+    }).order("id", { ascending: false });
 
   if (status) {
     query = query.eq("status", status);
@@ -210,7 +210,7 @@ export async function GET(
     query = query.eq("commercial_type", requestedScope);
   }
 
-  const { data, error } = await query;
+  const { data, error, count } = await query;
 
   if (error) {
     return NextResponse.json(
@@ -224,6 +224,8 @@ export async function GET(
   return NextResponse.json(
     {
       invoices: data ?? [],
+      totalCount: count,
+      effectiveScope: roleScope !== "all" ? roleScope : ["service","machinery_sale","parts","general"].includes(requestedScope) ? requestedScope : "all",
     },
     {
       headers: {

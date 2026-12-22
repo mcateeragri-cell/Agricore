@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { validWorkday } from "@/lib/technician-workday";
 
 import type {
   TechnicianDashboardJob,
@@ -60,6 +61,7 @@ export async function GET(request: NextRequest) {
     const selectedDate =
       request.nextUrl.searchParams.get("date") ?? formatDateInput(new Date());
 
+    if (!validWorkday(selectedDate)) return NextResponse.json({ error: "Invalid work date." }, { status: 400 });
     const { start, end } = dateRange(selectedDate);
 
     let query = auth.supabase
@@ -82,36 +84,43 @@ export async function GET(request: NextRequest) {
           priority,
           fault_reported
         )
-      `)
+      `, { count: "exact" })
       .eq("company_id", auth.companyId)
       .gte("scheduled_start", start)
       .lt("scheduled_start", end)
       .neq("assignment_status", "cancelled")
-      .order("scheduled_start", { ascending: true });
+      .order("scheduled_start", { ascending: true }).order("id", { ascending: true }).limit(500);
 
     if (!auth.isManager) {
       query = query.eq("user_id", auth.user.id);
     }
 
-    const { data, error } = await query;
+    const { data, error, count } = await query;
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
     const assignments = (data ?? []) as unknown as RawAssignment[];
-    const jobs = await Promise.all(
-      assignments.map((assignment) =>
-        mapAssignment(
-          auth.supabase,
-          assignment,
-          auth.companyId,
-        ),
-      ),
-    );
-
+    const jobRows = assignments.map(a => Array.isArray(a.jobs) ? a.jobs[0] : a.jobs).filter((j): j is RawJob => Boolean(j));
+    const customerIds = [...new Set(jobRows.map(j=>j.customer_id).filter((id): id is string=>Boolean(id)))];
+    const machineIds = [...new Set(jobRows.map(j=>j.machine_id).filter((id): id is string=>Boolean(id)))];
+    // Bound URL and response size. Each scoped batch replaces individual per-job requests.
+    const chunks = (ids: string[]) => Array.from({length: Math.ceil(ids.length / 80)}, (_,i)=>ids.slice(i*80,(i+1)*80));
+    const [customerBatches,machineBatches] = await Promise.all([
+      Promise.all(chunks(customerIds).map(ids=>auth.supabase.from("customers").select("id,business_name,contact_name,phone,email").eq("company_id",auth.companyId).in("id",ids))),
+      Promise.all(chunks(machineIds).map(ids=>auth.supabase.from("machines").select("id,make,model,registration,serial_number").eq("company_id",auth.companyId).in("id",ids))),
+    ]);
+    for (const result of [...customerBatches,...machineBatches]) if(result.error) throw new Error(result.error.message);
+    const customers = new Map(customerBatches.flatMap(r=>(r.data??[]) as RawCustomer[]).map(c=>[c.id,c]));
+    const machines = new Map(machineBatches.flatMap(r=>(r.data??[]) as RawMachine[]).map(m=>[m.id,m]));
+    const jobs = assignments.map(assignment=>mapAssignment(assignment,customers,machines));
     const response: TechnicianDashboardResponse = {
       date: selectedDate,
+      companyId: auth.companyId,
+      teamView: auth.isManager,
+      totalAssignments: count ?? null,
+      loadedAssignments: assignments.length,
       technician: {
         id: auth.user.id,
         fullName: auth.fullName,
@@ -137,47 +146,22 @@ export async function GET(request: NextRequest) {
   }
 }
 
-async function mapAssignment(
-  supabase: Awaited<ReturnType<typeof getTechnicianAuth>>["supabase"],
+function mapAssignment(
   assignment: RawAssignment,
-  companyId: string,
-): Promise<TechnicianDashboardJob | null> {
-  const job = Array.isArray(assignment.jobs)
-    ? assignment.jobs[0] ?? null
-    : assignment.jobs;
-
+  customers: Map<string, RawCustomer>,
+  machines: Map<string, RawMachine>,
+): TechnicianDashboardJob | null {
+  const job = Array.isArray(assignment.jobs) ? assignment.jobs[0] : assignment.jobs;
   if (!job) return null;
-
-  const [customerResult, machineResult] = await Promise.all([
-    job.customer_id
-      ? supabase
-          .from("customers")
-          .select("id,business_name,contact_name,phone,email")
-          .eq("id", job.customer_id)
-          .eq("company_id", companyId)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-    job.machine_id
-      ? supabase
-          .from("machines")
-          .select("id,make,model,registration,serial_number")
-          .eq("id", job.machine_id)
-          .eq("company_id", companyId)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
-  ]);
-
-  const customer = customerResult.data as RawCustomer | null;
-  const machine = machineResult.data as RawMachine | null;
-
+  const customer = job.customer_id ? customers.get(job.customer_id) : undefined;
+  const machine = job.machine_id ? machines.get(job.machine_id) : undefined;
   return {
     assignmentId: assignment.id,
     assignmentStatus: assignment.assignment_status ?? "scheduled",
     assignmentNotes: assignment.notes ?? "",
-    scheduledStart: assignment.scheduled_start ?? new Date().toISOString(),
+    scheduledStart: assignment.scheduled_start ?? "",
     scheduledEnd:
-      assignment.scheduled_end ??
-      new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      assignment.scheduled_end ?? "",
     jobId: job.id,
     jobNumber: job.job_number ?? "Job number pending",
     status: job.status ?? "open",

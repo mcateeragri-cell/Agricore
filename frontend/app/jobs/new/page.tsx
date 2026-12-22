@@ -2,9 +2,10 @@
 
 import FieldRolePageGate from "@/Components/auth/field-role-page-gate";
 import Link from "next/link";
-import { FormEvent, useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { loadClientBranchContext, operationalBranchIds } from "@/lib/branches/client";
+import { resolveJobContext } from "@/lib/service/workflow";
 import { supabase } from "@/lib/supabase";
 import Card from "../../../Components/ui/Card";
 
@@ -47,6 +48,10 @@ const emptyQuickMachine = {
 
 function NewJobPageContent() {
   const router = useRouter();
+  const params = useSearchParams();
+  const requestedCustomer = params.get("customerId") ?? "";
+  const requestedMachine = params.get("machineId") ?? "";
+  const [contextNotice, setContextNotice] = useState("");
 
   const [activeCompanyId, setActiveCompanyId] = useState("");
   const [activeBranchId, setActiveBranchId] = useState<string | null>(null);
@@ -77,13 +82,16 @@ function NewJobPageContent() {
   const [drawerError, setDrawerError] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
     async function loadFormData() {
       setLoadingData(true);
       setErrorMessage("");
 
       try {
         const branchContext = await loadClientBranchContext();
+        if (cancelled) return;
         const branchIds = operationalBranchIds(branchContext);
+        if (!branchContext.activeBranchId && branchContext.operationsScope !== "company" && branchIds.length === 0) throw new Error("No accessible depot is available.");
         setActiveCompanyId(branchContext.companyId);
         setActiveBranchId(branchContext.activeBranchId);
 
@@ -103,17 +111,17 @@ function NewJobPageContent() {
             .order("full_name", { ascending: true }),
         ]);
 
+        if (cancelled) return;
         if (customersResult.error) throw new Error(`Unable to load customers: ${customersResult.error.message}`);
         if (machinesResult.error) throw new Error(`Unable to load machines: ${machinesResult.error.message}`);
         if (engineersResult.error) throw new Error(`Unable to load engineers: ${engineersResult.error.message}`);
 
-        setCustomers((customersResult.data ?? []).map((customer) => ({
+        const loadedCustomers = (customersResult.data ?? []).map((customer) => ({
           id: customer.id,
           contactName: customer.contact_name ?? "",
           businessName: customer.business_name ?? "",
-        })));
-
-        setMachines((machinesResult.data ?? []).map((machine) => ({
+        }));
+        const loadedMachines = (machinesResult.data ?? []).map((machine) => ({
           id: machine.id,
           customerId: machine.customer_id,
           make: machine.make ?? "",
@@ -121,12 +129,22 @@ function NewJobPageContent() {
           registration: machine.registration ?? "",
           serialNumber: machine.serial_number ?? "",
           hours: machine.hours === null || machine.hours === undefined ? null : Number(machine.hours),
-        })));
+        }));
+        setCustomers(loadedCustomers);
+        setMachines(loadedMachines);
+        {
+          const context = resolveJobContext(loadedCustomers, loadedMachines, requestedCustomer, requestedMachine);
+          setCustomerId(context.customerId);
+          setMachineId(context.machineId);
+          setMachineHours(context.hours);
+          setContextNotice(context.unavailable ? "The requested customer or machine is not available in this depot. Select the correct record before creating the job." : context.machineId ? "Customer and machine details have been carried over. Check them before saving." : context.customerId ? "Customer selected. Choose a machine to continue." : "");
+        }
 
         setEngineers((engineersResult.data ?? [])
           .filter((engineer) => typeof engineer.full_name === "string" && engineer.full_name.trim().length > 0)
           .map((engineer) => ({ userId: engineer.user_id, fullName: engineer.full_name.trim() })));
       } catch (error) {
+        if (cancelled) return;
         console.error("Unable to load new-job data:", error);
         setActiveCompanyId("");
         setCustomers([]);
@@ -134,12 +152,13 @@ function NewJobPageContent() {
         setEngineers([]);
         setErrorMessage(error instanceof Error ? error.message : "Unable to load job form data.");
       } finally {
-        setLoadingData(false);
+        if (!cancelled) setLoadingData(false);
       }
     }
 
     void loadFormData();
-  }, []);
+    return () => { cancelled = true; };
+  }, [requestedCustomer, requestedMachine]);
 
   const filteredCustomers = useMemo(() => {
     const query = customerSearch.trim().toLocaleLowerCase();
@@ -159,6 +178,7 @@ function NewJobPageContent() {
   }, [availableMachines, machineSearch, machineId]);
 
   function handleCustomerChange(newCustomerId: string) {
+    setContextNotice("");
     setCustomerId(newCustomerId);
     setMachineSearch("");
     setMachineId("");
@@ -166,6 +186,7 @@ function NewJobPageContent() {
   }
 
   function handleMachineChange(newMachineId: string) {
+    setContextNotice("");
     setMachineId(newMachineId);
     const selectedMachine = machines.find((machine) => machine.id === newMachineId);
     setMachineHours(
@@ -337,6 +358,7 @@ function NewJobPageContent() {
     if (!activeBranchId) return setErrorMessage("Select a specific depot in the AgriCore sidebar before creating a job from the All Depots view.");
     if (!customerId) return setErrorMessage("Select or create a customer.");
     if (!machineId) return setErrorMessage("Select or create a machine.");
+    if (!customers.some((customer) => customer.id === customerId) || !machines.some((machine) => machine.id === machineId && machine.customerId === customerId)) return setErrorMessage("Select a machine belonging to the selected customer.");
     if (!faultReported.trim()) return setErrorMessage("Enter the fault reported or reason for the job.");
 
     const parsedMachineHours = machineHours.trim() === "" ? null : Number(machineHours);
@@ -409,6 +431,8 @@ function NewJobPageContent() {
             {errorMessage && (
               <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-700">{errorMessage}</div>
             )}
+
+            {contextNotice && <div role="status" className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-3 text-sm">{contextNotice}</div>}
 
             {emergencyMode && (
               <div className="rounded-2xl border border-red-200 bg-red-50 p-4 dark:border-red-900/60 dark:bg-red-950/30">
@@ -590,5 +614,5 @@ function NewJobPageContent() {
 }
 
 export default function NewJobPage() {
-  return <FieldRolePageGate><NewJobPageContent /></FieldRolePageGate>;
+  return <FieldRolePageGate><Suspense fallback={<p className="p-8 text-center">Loading job form…</p>}><NewJobPageContent /></Suspense></FieldRolePageGate>;
 }

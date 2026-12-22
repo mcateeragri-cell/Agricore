@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { requireApiModule } from "@/lib/modules/api-access";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUserContext } from "@/lib/auth/require-permission";
@@ -9,9 +10,23 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 function cronAuthorised(request: NextRequest) {
-  const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
-  const expected = process.env.CRON_SECRET?.trim() || process.env.AGRICORE_CRON_SECRET?.trim() || "";
-  return Boolean(expected && supplied === expected);
+  const header = request.headers.get("authorization") || "";
+  const match = header.match(/^Bearer\s+(\S+)$/i);
+
+  const expected =
+    process.env.CRON_SECRET?.trim() ||
+    process.env.AGRICORE_CRON_SECRET?.trim() ||
+    "";
+
+  if (!expected || !match) return false;
+
+  const supplied = Buffer.from(match[1]);
+  const secret = Buffer.from(expected);
+
+  return (
+    supplied.length === secret.length &&
+    timingSafeEqual(supplied, secret)
+  );
 }
 
 async function manualContext() {
@@ -20,31 +35,59 @@ async function manualContext() {
 }
 
 async function run(request: NextRequest) {
-  const isCron = cronAuthorised(request);
-  const auth = isCron ? null : await manualContext();
-  if (!isCron && !auth) {
-    return NextResponse.json({ error: "Unauthorised." }, { status: 401 });
-  }
-
   try {
+    const isCron = cronAuthorised(request);
+    let companyId: string | null = null;
+
+    if (!isCron) {
+      const moduleGate = await requireApiModule(
+        "atlas_intelligence"
+      );
+
+      if (moduleGate) return moduleGate;
+
+      const auth = await manualContext();
+
+      if (!auth || !auth.companyId) {
+        return NextResponse.json(
+          { error: "Unauthorised." },
+          { status: 401 }
+        );
+      }
+
+      companyId = auth.companyId;
+    }
+
     const admin = createSupabaseAdmin();
-    // Scheduled runs process the shared queue. Manual company-admin runs are scoped
-    // to the active tenant so one customer never triggers another tenant's work.
-    const result = await processAtlasQueue(admin, 100, isCron ? null : auth!.companyId);
-    return NextResponse.json({ success: true, ...result }, { headers: { "Cache-Control": "no-store" } });
-  } catch (error) {
+
+    const result = await processAtlasQueue(
+      admin,
+      100,
+      companyId
+    );
+
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Atlas worker failed." },
-      { status: 500 },
+      { success: true, ...result },
+      {
+        headers: {
+          "Cache-Control": "no-store",
+        },
+      }
+    );
+  } catch (error) {
+    console.error("Atlas worker failed:", error);
+
+    return NextResponse.json(
+      { error: "Atlas worker failed." },
+      { status: 500 }
     );
   }
 }
 
 export async function GET(request: NextRequest) {
-  const moduleGate = await requireApiModule("atlas_intelligence");
-  if (moduleGate) return moduleGate;
- return run(request); }
+  return run(request);
+}
+
 export async function POST(request: NextRequest) {
-  const moduleGate = await requireApiModule("atlas_intelligence");
-  if (moduleGate) return moduleGate;
- return run(request); }
+  return run(request);
+}

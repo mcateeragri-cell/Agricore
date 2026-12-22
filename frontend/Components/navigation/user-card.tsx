@@ -52,7 +52,7 @@ export default function UserCard({
   return (
     <>
       <div className="flex items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white font-bold text-[#103d2e]">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white font-bold text-[#103d2e]">
           {getInitials(displayName)}
         </div>
 
@@ -79,22 +79,22 @@ export default function UserCard({
         </div>
       </div>
 
-      <div className="mt-4 grid grid-cols-2 gap-2">
+      <div className="mt-3 grid grid-cols-2 gap-2">
         {demoIdentity ? (
-          <div className="flex min-h-10 items-center justify-center rounded-xl border border-white/15 px-2 py-2 text-center text-xs font-semibold text-emerald-50">
+          <div className="flex min-h-8 items-center justify-center rounded-xl border border-white/15 px-2 py-2 text-center text-xs font-semibold text-emerald-50">
             Demo workspace
           </div>
         ) : (
           <Link
             href="/account"
-            className="flex min-h-10 items-center justify-center rounded-xl border border-white/15 px-2 py-2 text-center text-xs font-semibold text-emerald-50 transition hover:bg-white/10 hover:text-white"
+            className="flex min-h-8 items-center justify-center rounded-xl border border-white/15 px-2 py-2 text-center text-xs font-semibold text-emerald-50 transition hover:bg-white/10 hover:text-white"
           >
             My account
           </Link>
         )}
         <Link
           href="/help"
-          className="flex min-h-10 items-center justify-center rounded-xl border border-white/15 px-2 py-2 text-center text-xs font-semibold text-emerald-50 transition hover:bg-white/10 hover:text-white"
+          className="flex min-h-8 items-center justify-center rounded-xl border border-white/15 px-2 py-2 text-center text-xs font-semibold text-emerald-50 transition hover:bg-white/10 hover:text-white"
         >
           Help
         </Link>
@@ -103,7 +103,7 @@ export default function UserCard({
       <button
         type="button"
         onClick={handleSignOut}
-        className="mt-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/15 px-3 py-2 text-xs font-semibold text-emerald-50 transition hover:bg-white/10 hover:text-white"
+        className="mt-2 flex min-h-9 w-full items-center justify-center gap-2 rounded-xl border border-white/15 px-3 py-2 text-xs font-semibold text-emerald-50 transition hover:bg-white/10 hover:text-white"
       >
         <SidebarIcon name="logout" className="h-4 w-4" />
         Sign out

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
+import { resolveQuoteContext, quoteRegisterScope, scopedRegisterHref } from "@/lib/commercial/worklist";
 import Card from "@/Components/ui/Card";
 import QuoteCustomer from "@/Components/quotes/QuoteCustomer";
 import QuoteItems, {
@@ -54,6 +55,9 @@ function addDays(date: string, days: number) {
 export default function NewQuotePage() {
   const searchParams = useSearchParams();
   const requestedScope = searchParams.get("scope") ?? "";
+  const requestedCustomer = searchParams.get("customerId") ?? "";
+  const requestedMachine = searchParams.get("machineId") ?? "";
+  const [contextNotice, setContextNotice] = useState("");
   const router = useRouter();
 
   const initialDate = getToday();
@@ -91,12 +95,14 @@ export default function NewQuotePage() {
   const [errorMessage, setErrorMessage] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
     async function loadPageData() {
       setLoading(true);
       setErrorMessage("");
 
       try {
         const activeCompany = await getActiveCompany();
+        if (cancelled) return;
         setActiveCompanyId(activeCompany.id);
 
         const [customersResult, machinesResult, stockResult] =
@@ -129,6 +135,7 @@ export default function NewQuotePage() {
             }),
         ]);
 
+      if (cancelled) return;
       const firstError =
         customersResult.error ??
         machinesResult.error ??
@@ -143,28 +150,34 @@ export default function NewQuotePage() {
         setErrorMessage(firstError.message);
       }
 
-      setCustomers(
-        (customersResult.data ?? []) as Customer[],
-      );
-
-      setMachines((machinesResult.data ?? []) as Machine[]);
+      const loadedCustomers = (customersResult.data ?? []) as Customer[];
+      const loadedMachines = (machinesResult.data ?? []) as Machine[];
+      setCustomers(loadedCustomers);
+      setMachines(loadedMachines);
+      const context = resolveQuoteContext(loadedCustomers, loadedMachines, requestedCustomer, requestedMachine);
+      setCustomerId(context.customerId);
+      setMachineId(context.machineId);
+      setContextNotice(context.unavailable ? "The requested customer or machine could not be selected. Check the company and choose the correct records." : context.machineId ? "Customer and machine selected from the profile. Review before saving." : context.customerId ? "Customer selected from the profile." : "");
 
         setStockItems(
           (stockResult.data ?? []) as StockItemOption[],
         );
       } catch (error) {
+        if (cancelled) return;
+        setActiveCompanyId("");
         console.error("Unable to load quote form data:", error);
         setCustomers([]);
         setMachines([]);
         setStockItems([]);
         setErrorMessage(error instanceof Error ? error.message : "Unable to load quote form data.");
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
 
     void loadPageData();
-  }, []);
+    return ()=>{cancelled=true;};
+  }, [requestedCustomer, requestedMachine]);
 
   const customerMachines = useMemo(() => {
     if (!customerId) {
@@ -187,11 +200,13 @@ export default function NewQuotePage() {
   }, [items]);
 
   function handleCustomerChange(value: string) {
+    setContextNotice("");
     setCustomerId(value);
     setMachineId("");
   }
 
   async function saveQuote(status: "draft" | "sent") {
+    if (savingStatus) return;
     setErrorMessage("");
 
     if (!activeCompanyId) {
@@ -203,6 +218,12 @@ export default function NewQuotePage() {
       setErrorMessage("Please select a customer.");
       return;
     }
+
+    if (!customers.some(row=>row.id===customerId) || (machineId && !machines.some(row=>row.id===machineId && row.customer_id===customerId))) {
+      setErrorMessage("Select a valid customer and a machine belonging to that customer.");
+      return;
+    }
+    if (expiryDate && expiryDate < quoteDate) {setErrorMessage("Expiry date must not precede the quote date.");return;}
 
     if (!title.trim()) {
       setErrorMessage("Please enter a quote title.");
@@ -242,6 +263,7 @@ export default function NewQuotePage() {
       return;
     }
 
+    if (status === "sent" && !window.confirm("Save this quote as sent? This records its status only; it does not email the customer.")) return;
     setSavingStatus(status);
 
     try {
@@ -256,13 +278,11 @@ export default function NewQuotePage() {
 
       const contextResponse = await fetch("/api/auth/company-context", { cache: "no-store" });
       const context = await contextResponse.json();
-      const role = context?.user?.role as string | undefined;
-      const commercialType =
-        role === "service_manager" ? "service" :
-        ["sales_manager","salesperson"].includes(role || "") ? "machinery_sale" :
-        ["parts_manager","parts_advisor"].includes(role || "") ? "parts" :
-        ["service","machinery_sale","parts","general"].includes(requestedScope) ? requestedScope :
-        "service";
+      if (!contextResponse.ok || context?.activeCompany?.id !== activeCompanyId || !user?.id || context?.user?.id !== user.id) throw new Error("Your active company or user has changed. Reload the quote before saving.");
+      const role = ["super_admin", "platform_admin"].includes(context.user.platformRole) ? "company_admin" : String(context.user.role ?? "");
+      const scope = quoteRegisterScope(role, requestedScope);
+      if (scope === "none" || role === "read_only" || (!["company_admin","administrator"].includes(role) && !context.user.permissions?.includes("quotes.manage"))) throw new Error("You do not have permission to create this quote.");
+      const commercialType = scope === "all" ? "service" : scope;
 
       const quotePayload = {
         company_id: activeCompanyId,
@@ -329,7 +349,7 @@ export default function NewQuotePage() {
         throw new Error(itemsError.message);
       }
 
-      router.push(`/quotes/${quote.id}`);
+      router.push(scopedRegisterHref(`/quotes/${quote.id}`, commercialType));
       router.refresh();
     } catch (error: unknown) {
       console.error("Unable to save quote:", error);
@@ -359,7 +379,7 @@ export default function NewQuotePage() {
       <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <Link
-            href="/quotes"
+            href={scopedRegisterHref("/quotes",requestedScope)}
             className="text-sm font-semibold text-green-700 hover:underline"
           >
             ← Back to Quotes
@@ -375,6 +395,38 @@ export default function NewQuotePage() {
         </div>
       </header>
 
+      <div className="ag-job-toolbar">
+        <nav className="flex min-w-0 flex-1 gap-1 overflow-x-auto" aria-label="Quote sections">{[["quote-details","Details"],["quote-items","Items"],["quote-notes","Notes"],["quote-totals","Totals"]].map(([id,label])=><a key={id} href={`#${id}`} className="ag-section-link">{label}</a>)}</nav>
+        <Link
+          href={scopedRegisterHref("/quotes",requestedScope)}
+          className="inline-flex items-center justify-center rounded-xl border border-slate-200 px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+        >
+          Cancel
+        </Link>
+
+        <button
+          type="button"
+          onClick={() => {
+            void saveQuote("draft");
+          }}
+          disabled={saving || !activeCompanyId}
+          className="rounded-xl border border-[#103d2e] px-5 py-3 text-sm font-semibold text-[#103d2e] transition hover:bg-green-50 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {savingStatus === "draft" ? "Saving..." : "Save Draft"}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            void saveQuote("sent");
+          }}
+          disabled={saving || !activeCompanyId}
+          className="rounded-xl bg-[#103d2e] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#0c3024] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {savingStatus === "sent" ? "Saving..." : "Save & mark sent"}
+        </button>
+      </div>
+
       {errorMessage ? (
         <div
           role="alert"
@@ -384,7 +436,8 @@ export default function NewQuotePage() {
         </div>
       ) : null}
 
-      <Card>
+      {contextNotice && <p role="status" className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3 text-sm">{contextNotice}</p>}
+      <Card id="quote-details" className="ag-section-target">
         <h2 className="text-lg font-bold text-slate-900">
           Quote details
         </h2>
@@ -396,7 +449,7 @@ export default function NewQuotePage() {
             customerId={customerId}
             machineId={machineId}
             onCustomerChange={handleCustomerChange}
-            onMachineChange={setMachineId}
+            onMachineChange={value=>{setContextNotice("");setMachineId(value);}}
           />
 
           <div className="grid gap-4 md:grid-cols-2">
@@ -449,7 +502,7 @@ export default function NewQuotePage() {
         </div>
       </Card>
 
-      <Card>
+      <Card id="quote-items" className="ag-section-target">
         <h2 className="text-lg font-bold text-slate-900">
           Quote items
         </h2>
@@ -468,7 +521,7 @@ export default function NewQuotePage() {
         </div>
       </Card>
 
-      <Card>
+      <Card id="quote-notes" className="ag-section-target">
         <h2 className="text-lg font-bold text-slate-900">
           Notes
         </h2>
@@ -485,7 +538,7 @@ export default function NewQuotePage() {
         </div>
       </Card>
 
-      <Card>
+      <Card id="quote-totals" className="ag-section-target">
         <h2 className="text-lg font-bold text-slate-900">
           Totals
         </h2>
@@ -503,36 +556,7 @@ export default function NewQuotePage() {
         </div>
       </Card>
 
-      <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-        <Link
-          href="/quotes"
-          className="inline-flex items-center justify-center rounded-xl border border-slate-200 px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
-        >
-          Cancel
-        </Link>
 
-        <button
-          type="button"
-          onClick={() => {
-            void saveQuote("draft");
-          }}
-          disabled={saving}
-          className="rounded-xl border border-[#103d2e] px-5 py-3 text-sm font-semibold text-[#103d2e] transition hover:bg-green-50 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {savingStatus === "draft" ? "Saving..." : "Save Draft"}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            void saveQuote("sent");
-          }}
-          disabled={saving}
-          className="rounded-xl bg-[#103d2e] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#0c3024] disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {savingStatus === "sent" ? "Saving..." : "Save as Sent"}
-        </button>
-      </div>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { offlineFetch } from "@/lib/offline/technician-offline";
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -41,7 +42,10 @@ type TravelCardProps = {
   disabled?: boolean;
   completed?: boolean;
   refreshToken?: number;
-  onChanged?: () => void;
+  onChanged?: () => void | Promise<void>;
+  onBusy?: (busy:boolean)=>void;
+  onUncertain?: ()=>void;
+  gpsEnabled?: boolean;
 };
 
 type CapturedLocation = {
@@ -54,13 +58,16 @@ export default function TravelCard({
   disabled = false,
   completed = false,
   refreshToken = 0,
-  onChanged,
+  onChanged, onBusy, onUncertain, gpsEnabled=false,
 }: TravelCardProps) {
   const [sessions, setSessions] =
     useState<TravelSession[]>([]);
   const [activeSession, setActiveSession] =
     useState<TravelSession | null>(null);
   const [busy, setBusy] = useState(false);
+  const lock=useRef(false);
+  const [loaded,setLoaded]=useState(false);
+  const [cached,setCached]=useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
@@ -81,6 +88,8 @@ export default function TravelCard({
       return;
     }
 
+    setCached(response.headers.get("X-AgriCore-Offline")==="cache");
+    setLoaded(true);
     setSessions(result.sessions ?? []);
     setActiveSession(
       result.activeSession ?? null,
@@ -88,7 +97,8 @@ export default function TravelCard({
   }
 
   useEffect(() => {
-    void load();
+    setLoaded(false);
+    void load().catch(e=>setError(e instanceof Error?e.message:"Unable to load travel."));
   }, [jobId, refreshToken]);
 
   const elapsed = useElapsed(
@@ -116,13 +126,13 @@ export default function TravelCard({
   );
 
   const canStartOutbound =
-    !completed &&
+    loaded && !cached && !completed &&
     !disabled &&
     !activeSession &&
     !outboundCompleted;
 
   const canStartReturn =
-    completed &&
+    loaded && !cached && !disabled && completed &&
     !activeSession &&
     Boolean(outboundCompleted) &&
     !returnCompleted;
@@ -130,6 +140,7 @@ export default function TravelCard({
   async function startJourney(
     direction: "outbound" | "return",
   ) {
+    if(disabled||cached||!loaded||lock.current||!navigator.onLine)return;
     const startMileageText = window.prompt(
       direction === "return"
         ? "Return journey starting odometer mileage (optional):"
@@ -154,7 +165,8 @@ export default function TravelCard({
       return;
     }
 
-    const location = await captureLocation();
+    lock.current=true;setBusy(true);onBusy?.(true);
+    const location = gpsEnabled?await captureLocation():null;
 
     await submit({
       action: "start",
@@ -166,7 +178,7 @@ export default function TravelCard({
   }
 
   async function arrive() {
-    if (!activeSession) {
+    if (!activeSession || disabled || cached || !loaded || lock.current || !navigator.onLine) {
       return;
     }
 
@@ -196,7 +208,8 @@ export default function TravelCard({
       return;
     }
 
-    const location = await captureLocation();
+    lock.current=true;setBusy(true);onBusy?.(true);
+    const location = gpsEnabled?await captureLocation():null;
 
     await submit({
       action: "arrive",
@@ -241,15 +254,17 @@ export default function TravelCard({
       );
 
       await load();
-      onChanged?.();
+      await onChanged?.();
     } catch (caughtError) {
+      onUncertain?.();
       setError(
         caughtError instanceof Error
           ? caughtError.message
           : "Unable to update travel.",
       );
     } finally {
-      setBusy(false);
+      lock.current=false;
+      setBusy(false);onBusy?.(false);
     }
   }
 
@@ -270,6 +285,7 @@ export default function TravelCard({
           : "Journey recording"}
       </h2>
 
+      {cached&&<p className="mt-2 text-sm text-amber-700">Saved travel records. Refresh before recording a journey.</p>}
       {activeSession ? (
         <div className="mt-4 rounded-2xl bg-amber-50 p-4 dark:bg-amber-950/40">
           <p className="text-xs font-black uppercase tracking-wide text-amber-700 dark:text-amber-300">
@@ -282,7 +298,7 @@ export default function TravelCard({
           </p>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy||disabled||cached||!loaded}
             onClick={() => void arrive()}
             className="mt-4 min-h-14 w-full rounded-xl bg-[#0c4a3a] px-5 text-base font-black text-white disabled:opacity-45"
           >
@@ -351,7 +367,7 @@ export default function TravelCard({
       ) : null}
 
       <p className="mt-3 text-xs font-semibold text-slate-500 dark:text-slate-400">
-        GPS is captured only when a journey button is pressed. Travel remains editable by the office before invoicing.
+        Location is captured only when GPS is enabled and a journey button is pressed. Office can review travel before invoicing.
       </p>
     </section>
   );

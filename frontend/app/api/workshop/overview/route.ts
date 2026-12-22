@@ -1,3 +1,4 @@
+import { clippedHours, shiftDayKey } from "@/lib/service/planner";
 import { NextRequest, NextResponse } from "next/server";
 
 import { getAuthenticatedUserContext } from "@/lib/auth/require-permission";
@@ -33,17 +34,10 @@ function norm(value: unknown) {
 }
 
 function localDate(value: string | null) {
-  if (value && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  if (value && /^\d{4}-\d{2}-\d{2}$/.test(value) && shiftDayKey(value,1)!==value) return value;
   const now = new Date();
   const adjusted = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
   return adjusted.toISOString().slice(0, 10);
-}
-
-function hoursBetween(start: unknown, end: unknown) {
-  const a = new Date(String(start ?? ""));
-  const b = new Date(String(end ?? ""));
-  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime()) || b <= a) return 0;
-  return Math.max(0, (b.getTime() - a.getTime()) / 3_600_000);
 }
 
 function firstRelated<T = Row>(value: T | T[] | null | undefined): T | null {
@@ -92,7 +86,7 @@ export async function GET(request: NextRequest) {
 
     const date = localDate(request.nextUrl.searchParams.get("date"));
     const start = new Date(`${date}T00:00:00`);
-    const end = new Date(`${date}T23:59:59.999`);
+    const end = new Date(`${shiftDayKey(date,1)}T00:00:00`);
 
     const admin = createSupabaseAdmin();
 
@@ -234,7 +228,7 @@ export async function GET(request: NextRequest) {
         );
         const scheduledHours = userAssignments.reduce(
           (sum, assignment) =>
-            sum + hoursBetween(assignment.scheduled_start, assignment.scheduled_end),
+            sum + clippedHours(assignment.scheduled_start, assignment.scheduled_end, start, end),
           0,
         );
         const capacityHours = Math.max(0.5, settings.workdayHours);
@@ -256,6 +250,7 @@ export async function GET(request: NextRequest) {
               scheduledStart: assignment.scheduled_start,
               scheduledEnd: assignment.scheduled_end,
               status: String(assignment.assignment_status ?? "scheduled"),
+              notes: String(assignment.notes ?? ""),
               jobNumber: String(job?.job_number ?? ""),
               priority: String(job?.priority ?? "normal"),
               customerName: String(

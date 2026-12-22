@@ -7,6 +7,7 @@ type RecordHoursModalProps = {
   machine: Machine;
   form: HourReadingForm;
   isSaving: boolean;
+  blocked?:boolean;
   errorMessage: string;
   onChange: (field: keyof HourReadingForm, value: string) => void;
   onClose: () => void;
@@ -17,6 +18,7 @@ export default function RecordHoursModal({
   machine,
   form,
   isSaving,
+  blocked=false,
   errorMessage,
   onChange,
   onClose,
@@ -122,7 +124,7 @@ export default function RecordHoursModal({
               Cancel
             </Button>
 
-            <Button type="submit" disabled={isSaving}>
+            <Button type="submit" disabled={isSaving||blocked}>
               {isSaving ? "Saving reading..." : "Save hour reading"}
             </Button>
           </div>

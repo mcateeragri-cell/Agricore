@@ -5,14 +5,18 @@ import type { Customer, Machine } from "./types";
 type MachineHeaderProps = {
   customer: Customer;
   machine: Machine;
-  onEdit: () => void;
-  onRecordHours: () => void;
+  newJobHref?: string;
+  newQuoteHref?: string;
+  onEdit?: () => void;
+  onRecordHours?: () => void;
 };
 
 export default function MachineHeader({
   customer,
   machine,
   onEdit,
+  newJobHref,
+  newQuoteHref,
   onRecordHours,
 }: MachineHeaderProps) {
   const customerName =
@@ -59,13 +63,15 @@ export default function MachineHeader({
         </div>
 
         <div className="flex flex-wrap gap-3">
-          <Button type="button" variant="secondary" onClick={onEdit}>
+          {newQuoteHref && <Link href={newQuoteHref} className="inline-flex min-h-11 items-center rounded-xl border border-[var(--border)] bg-[var(--surface-raised)] px-4 text-sm font-semibold hover:bg-[var(--surface-muted)]">+ New quote</Link>}
+          {newJobHref && <Link href={newJobHref} className="inline-flex min-h-11 items-center rounded-xl bg-[#103d2e] px-4 text-sm font-semibold text-white hover:bg-[#0c3024]">+ New job</Link>}
+          {onEdit&&<Button type="button" variant="secondary" onClick={onEdit}>
             Edit machine
-          </Button>
+          </Button>}
 
-          <Button type="button" onClick={onRecordHours}>
+          {onRecordHours&&<Button type="button" onClick={onRecordHours}>
             Record hours
-          </Button>
+          </Button>}
         </div>
       </div>
     </>

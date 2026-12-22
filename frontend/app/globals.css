@@ -1025,3 +1025,61 @@ html.agricore-native-app {
     opacity: .92;
   }
 }
+
+
+/* AgriCore 2.0 workspace shell: retain company palette, remove expensive blur
+   and high-contrast shadows from the persistent navigation. */
+.ag-sidebar-v2 {
+  background: linear-gradient(180deg, var(--sidebar), var(--sidebar-strong));
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.ag-sidebar-v2 .agricore-nav-item-active {
+  box-shadow: inset 3px 0 0 var(--sidebar-accent);
+}
+.ag-sidebar-v2 nav { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.24) transparent; }
+.ag-sidebar-v2 a:focus-visible, .ag-sidebar-v2 button:focus-visible {
+  outline: 2px solid var(--sidebar-accent);
+  outline-offset: -2px;
+}
+
+/* Service workflow: compact, keyboard-accessible section navigation. */
+.ag-section-nav, .ag-job-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  border-radius: .75rem;
+  padding: .5rem;
+  box-shadow: 0 2px 8px rgba(0,0,0,.05);
+}
+.ag-section-nav { overflow-x: auto; }
+.ag-job-toolbar { flex-wrap: wrap; }
+.ag-section-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  flex-shrink: 0;
+  border-radius: .5rem;
+  padding: .5rem .75rem;
+  font-size: .875rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ag-section-link:hover, .ag-section-link:focus-visible {
+  background: var(--surface-muted);
+  color: var(--text-primary);
+}
+.ag-section-link:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.ag-section-target { scroll-margin-top: 9rem; }
+@media (max-width: 1023px) {
+  .ag-section-nav, .ag-job-toolbar { top: calc(4rem + env(safe-area-inset-top)); }
+  .ag-job-toolbar > nav { flex-basis: 100%; }
+  .ag-section-target { scroll-margin-top: calc(13rem + env(safe-area-inset-top)); }
+}

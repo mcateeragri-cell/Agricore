@@ -1,6 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import {type UserNavigationState} from "@/Components/navigation/navigation-types";
+import {selectedBranches,hasScope,workspaceKey} from "@/lib/customer-machine-workspace";
+import {canHistory} from "@/Components/records/RecordHistory";
+import {roleCommercialScope} from "@/lib/commercial/department-scope";
 import { useParams } from "next/navigation";
 import {
   useCallback,
@@ -115,9 +119,14 @@ export default function MachineTimelinePage() {
   const customerId = params.id;
   const machineId = params.machineId;
 
-  const { userState, loading: companyLoading } = useNavigationUser();
-  const companyId = userState.activeCompany?.id ?? "";
-
+  const {userState,loading}=useNavigationUser();
+  if(loading)return <main className="p-6">Loading workspace…</main>;
+  return <TimelineWorkspace key={workspaceKey(userState)+machineId+customerId} userState={userState} customerId={customerId} machineId={machineId}/>;
+}
+function TimelineWorkspace({userState,customerId,machineId}:{userState:UserNavigationState;customerId:string;machineId:string}){
+  const companyLoading=false;
+  const companyId=userState.activeCompany?.id??"";
+  const canJobs=canHistory(userState,"jobs"),canQuotes=canHistory(userState,"quotes"),canInvoices=canHistory(userState,"invoices");
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const [filter, setFilter] = useState<"all" | TimelineType>("all");
@@ -136,25 +145,30 @@ export default function MachineTimelinePage() {
     setLoading(true);
     setErrorMessage("");
 
+    setItems([]);
+    const operations=selectedBranches(userState.activeBranchId,userState.branchAccess,"operations");
+    const finance=selectedBranches(userState.activeFinanceBranchId,userState.branchAccess,"finance");
+    if(!hasScope(operations)){setErrorMessage("No authorised depot is selected.");setLoading(false);return;}
+    let mq=supabase.from("machines").select("id").eq("company_id",companyId).eq("id",machineId).eq("customer_id",customerId);
+    if(operations!==null)mq=mq.in("branch_id",operations);
+    const machineResult=await mq.maybeSingle();
+    if(machineResult.error||!machineResult.data){setErrorMessage("Machine is not available in the selected workspace.");setLoading(false);return;}
+    const role=["super_admin","platform_admin"].includes(userState.platformRole??"")?"company_admin":userState.role??"";
+    const dept=roleCommercialScope(role);
+    let ownId:string|null=null;
+    if(role==="salesperson"&&(canQuotes||canInvoices)){
+      const {data,error}=await supabase.auth.getUser();
+      if(error||!data.user){setErrorMessage("Unable to verify sales account.");setLoading(false);return;}
+      ownId=data.user.id;
+    }
+    let jobsQuery=supabase.from("jobs").select("id,job_number,status,fault_reported,diagnosis,work_carried_out,opened_date,completed_date,created_at").eq("company_id",companyId).eq("machine_id",machineId).eq("customer_id",customerId);
+    let quotesQuery=supabase.from("quotes").select("id,quote_number,title,status,total,quote_date,created_at").eq("company_id",companyId).eq("machine_id",machineId).eq("customer_id",customerId);
+    if(operations!==null){jobsQuery=jobsQuery.in("branch_id",operations);quotesQuery=quotesQuery.in("branch_id",operations);}
+    if(dept!=="all")quotesQuery=quotesQuery.eq("commercial_type",dept);
+    if(ownId)quotesQuery=quotesQuery.eq("created_by",ownId);
     const [jobsResult, diagnosticsResult, faultsResult, hoursResult, quotesResult, serviceEventsResult] =
       await Promise.all([
-        supabase
-          .from("jobs")
-          .select(`
-            id,
-            job_number,
-            status,
-            fault_reported,
-            diagnosis,
-            work_carried_out,
-            opened_date,
-            completed_date,
-            created_at
-          `)
-          .eq("company_id", companyId)
-          .eq("machine_id", machineId)
-          .order("created_at", { ascending: false }),
-
+        canJobs?jobsQuery.order("created_at",{ascending:false}).limit(100):Promise.resolve({data:[],error:null}),
         supabase
           .from("machine_diagnostic_reports")
           .select(
@@ -178,14 +192,7 @@ export default function MachineTimelinePage() {
           .eq("machine_id", machineId)
           .order("created_at", { ascending: false }),
 
-        supabase
-          .from("quotes")
-          .select(
-            "id, quote_number, title, status, total, quote_date, created_at",
-          )
-          .eq("company_id", companyId)
-          .eq("machine_id", machineId)
-          .order("created_at", { ascending: false }),
+        canQuotes?quotesQuery.order("created_at",{ascending:false}).limit(100):Promise.resolve({data:[],error:null}),
 
         supabase
           .from("machine_service_events")
@@ -215,16 +222,19 @@ export default function MachineTimelinePage() {
     const jobIds = jobs.map((job) => job.id);
 
     let invoices: InvoiceRow[] = [];
-    if (jobIds.length > 0) {
-      const invoiceResult = await supabase
+    if (canInvoices && jobIds.length > 0) {
+      let invoiceQuery = supabase
         .from("invoices")
         .select(
           "id, invoice_number, job_id, status, total, issue_date, created_at",
         )
         .eq("company_id", companyId)
         .in("job_id", jobIds)
-        .neq("status", "void")
-        .order("created_at", { ascending: false });
+        .neq("status", "void");
+      if(finance!==null)invoiceQuery=invoiceQuery.in("branch_id",finance);
+      if(dept!=="all")invoiceQuery=invoiceQuery.eq("commercial_type",dept);
+      if(ownId)invoiceQuery=invoiceQuery.eq("created_by",ownId);
+      const invoiceResult=await invoiceQuery.order("created_at",{ascending:false}).limit(100);
 
       if (invoiceResult.error) {
         setErrorMessage(invoiceResult.error.message);
@@ -329,7 +339,7 @@ export default function MachineTimelinePage() {
 
     setItems(timelineItems);
     setLoading(false);
-  }, [companyId, companyLoading, machineId]);
+  }, [companyId, companyLoading, machineId,customerId,userState,canJobs,canQuotes,canInvoices]);
 
   useEffect(() => {
     void loadTimeline();
@@ -354,14 +364,14 @@ export default function MachineTimelinePage() {
           Machine intelligence
         </p>
         <h1 className="mt-1 text-3xl font-bold text-slate-950">
-          Complete machine timeline
+          Machine timeline
         </h1>
         <p className="mt-2 text-sm text-slate-600">
-          Jobs, services, diagnostics, faults, hour readings, quotes and invoices in one view.
+          Recent records visible to your role and selected depots. Jobs, quotes and invoices are limited to 100 each; invoice history covers loaded jobs only.
         </p>
 
         <div className="mt-5 flex gap-2 overflow-x-auto pb-1">
-          {FILTERS.map((option) => (
+          {FILTERS.filter(o=>(o.value!=="job"||canJobs)&&(o.value!=="quote"||canQuotes)&&(o.value!=="invoice"||canInvoices)).map((option) => (
             <button
               key={option.value}
               type="button"

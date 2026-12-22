@@ -1,11 +1,14 @@
 "use client";
 
 import {
+  createContext,
+  createElement,
+  useContext,
+  type ReactNode,
   useCallback,
   useEffect,
   useState,
 } from "react";
-import { useRouter } from "next/navigation";
 
 import {
   initialUserState,
@@ -15,8 +18,7 @@ import {
   type UserNavigationState,
 } from "./navigation-types";
 
-export function useNavigationUser() {
-  const router = useRouter();
+function useNavigationUserState() {
 
   const [userState, setUserState] =
     useState<UserNavigationState>(
@@ -192,10 +194,6 @@ export function useNavigationUser() {
             );
           }
 
-          await loadCurrentUser();
-
-          router.refresh();
-
           /*
            * A full reload guarantees that server
            * components, API data and permissions all
@@ -218,8 +216,6 @@ export function useNavigationUser() {
         }
       },
       [
-        loadCurrentUser,
-        router,
         switchingCompany,
         userState
           .activeCompany?.id,
@@ -242,8 +238,6 @@ export function useNavigationUser() {
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "Unable to switch depot.");
-        await loadCurrentUser();
-        router.refresh();
         window.location.reload();
       } catch (switchError) {
         console.error("Unable to switch active depot:", switchError);
@@ -252,7 +246,7 @@ export function useNavigationUser() {
         setSwitchingBranch(false);
       }
     },
-    [loadCurrentUser, router, switchingBranch, userState.activeBranchId],
+    [switchingBranch, userState.activeBranchId],
   );
 
   return {
@@ -265,4 +259,18 @@ export function useNavigationUser() {
     switchCompany,
     switchBranch,
   };
+}
+// One in-memory navigation context per authenticated workspace. Nothing is cached
+// across users, a company switch, sign-out, or a shellless route.
+const NavigationContext = createContext<ReturnType<typeof useNavigationUserState> | null>(null);
+
+export function NavigationUserProvider({ children }: { children: ReactNode }) {
+  const state = useNavigationUserState();
+  return createElement(NavigationContext.Provider, { value: state }, children);
+}
+
+export function useNavigationUser() {
+  const value = useContext(NavigationContext);
+  if (!value) throw new Error("NavigationUserProvider is required within the workspace");
+  return value;
 }

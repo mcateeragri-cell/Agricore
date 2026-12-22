@@ -5,11 +5,13 @@ import Link from "next/link";
 type MachineInsightsLinksProps = {
   customerId: string;
   machineId: string;
+  showTimeline?:boolean;
 };
 
 export default function MachineInsightsLinks({
   customerId,
   machineId,
+  showTimeline=true,
 }: MachineInsightsLinksProps) {
   const items = [
     {
@@ -37,7 +39,7 @@ export default function MachineInsightsLinks({
 
   return (
     <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-      {items.map((item) => (
+      {items.filter(item=>showTimeline||!item.href.endsWith("/timeline")).map((item) => (
         <Link
           key={item.href}
           href={item.href}

@@ -81,7 +81,7 @@ export default function PartsCard({
           </div>
 
           <div className="mt-5 flex justify-end border-t pt-4">
-            <div className="rounded-xl bg-slate-100 px-4 py-3 text-right">
+            <div className="rounded-xl bg-slate-100 px-4 py-3 text-right dark:bg-slate-800">
               <p className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 Estimated total
               </p>
@@ -112,8 +112,8 @@ function PartRow({
 
   return (
     <article className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-950">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-40">
           <p className="font-bold text-slate-950 dark:text-white">
             {part.description}
           </p>
@@ -176,12 +176,12 @@ function Stat({
   value: string;
 }) {
   return (
-    <div className="rounded-lg bg-slate-50 p-3 text-center">
+    <div className="rounded-lg bg-slate-50 p-3 text-center dark:bg-slate-800">
       <p className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
         {label}
       </p>
 
-      <p className="mt-1 font-bold text-slate-900">
+      <p className="mt-1 font-bold text-slate-900 dark:text-slate-100">
         {value}
       </p>
     </div>

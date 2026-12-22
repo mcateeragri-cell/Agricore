@@ -2,6 +2,10 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { ArrowLeft, Camera, ClipboardCheck, Clock, Package, Wrench, RefreshCw } from "lucide-react";
+import PartPicker, {type StockChoice} from "@/Components/technician/PartPicker";
+import { isTerminalJob, validPartQuantity } from "@/lib/technician-workday";
+import { getOfflineQueueItems } from "@/lib/offline/technician-offline";
 import {
   useCallback,
   useEffect,
@@ -54,8 +58,8 @@ type FieldOperationsFeatures = {
 };
 
 const DEFAULT_FIELD_FEATURES: FieldOperationsFeatures = {
-  gpsEnabled: true,
-  returnJourneyEnabled: true,
+  gpsEnabled: false,
+  returnJourneyEnabled: false,
   dispatchLocationEnabled: false,
   automaticStatusEnabled: true,
   travelTimeEnabled: true,
@@ -144,7 +148,27 @@ const EMPTY_COMPLETION_FORM: CompletionForm = {
 
 export default function TechnicianJobPage() {
   const params = useParams<{ id: string }>();
-  const jobId = params.id;
+  return <TechnicianJobWorkspace key={params.id} jobId={params.id}/>;
+}
+
+function TechnicianJobWorkspace({jobId}:{jobId:string}) {
+  const [section,setSection]=useState<"overview"|"time"|"parts"|"photos"|"finish">("overview");
+  const [timeVisited,setTimeVisited]=useState(false);
+  useEffect(()=>{if(section==="time")setTimeVisited(true);},[section]);
+  const [picker,setPicker]=useState<"add"|TechnicianJobPart|null>(null);
+  const [partBusy,setPartBusy]=useState(false);
+  const [travelBusy,setTravelBusy]=useState(false);
+  const [partError,setPartError]=useState("");
+  const [completionLoaded,setCompletionLoaded]=useState(false);
+  const [cached,setCached]=useState(false);
+  const [online,setOnline]=useState(true);
+  useEffect(()=>{const update=()=>setOnline(navigator.onLine);update();window.addEventListener("online",update);window.addEventListener("offline",update);return()=>{window.removeEventListener("online",update);window.removeEventListener("offline",update);};},[]);
+  const [detailsLoading,setDetailsLoading]=useState(false);
+  const [checklistDirty,setChecklistDirty]=useState(false);
+  const [draftDirty,setDraftDirty]=useState(false);
+  const [draftInitialised,setDraftInitialised]=useState(false);
+  const mutationLock=useRef(false);
+  const [uncertain,setUncertain]=useState(false);
 
   const [jobData, setJobData] =
     useState<TechnicianJobDetailResponse | null>(null);
@@ -231,18 +255,19 @@ export default function TechnicianJobPage() {
       result as TechnicianJobDetailResponse;
 
     setJobData(loadedJob);
+    if(response.headers.get("X-AgriCore-Offline")==="cache")setCached(true);
     setServiceChecklist(
       loadedJob.job.serviceChecklist ?? [],
     );
 
-    const featuresResponse = await authenticatedFetch(
+    try { const featuresResponse = await authenticatedFetch(
       "/api/settings/field-operations",
       { cache: "no-store" },
     );
     if (featuresResponse.ok) {
       const featuresBody = await readJson(featuresResponse) as { settings?: FieldOperationsFeatures };
       if (featuresBody.settings) setFieldFeatures(featuresBody.settings);
-    }
+    } } catch { /* Feature settings unavailable: keep conservative defaults. */ }
   }, [jobId]);
 
   const loadParts = useCallback(async () => {
@@ -264,6 +289,7 @@ export default function TechnicianJobPage() {
       );
     }
 
+    if(response.headers.get("X-AgriCore-Offline")==="cache")setCached(true);
     setPartsData(
       result as TechnicianPartsResponse,
     );
@@ -288,6 +314,7 @@ export default function TechnicianJobPage() {
       );
     }
 
+    if(response.headers.get("X-AgriCore-Offline")==="cache")setCached(true);
     setPhotosData(
       result as TechnicianPhotosResponse,
     );
@@ -315,6 +342,8 @@ export default function TechnicianJobPage() {
     const completionResult =
       result as CompletionResponse;
 
+    if(response.headers.get("X-AgriCore-Offline")==="cache")setCached(true);
+    setCompletionLoaded(true);
     setCompletion(completionResult.completion);
 
     if (completionResult.completion) {
@@ -323,35 +352,27 @@ export default function TechnicianJobPage() {
           completionResult.completion,
         ),
       );
+      setDraftInitialised(true);
+      setDraftDirty(false);
     }
   }, [jobId]);
 
   const loadPage = useCallback(async () => {
-    setLoading(true);
-    setError("");
-
-    try {
-      await Promise.all([
-        loadJob(),
-        loadParts(),
-        loadPhotos(),
-        loadCompletion(),
-      ]);
-    } catch (caughtError) {
-      setError(getErrorMessage(caughtError));
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    loadCompletion,
-    loadJob,
-    loadParts,
-    loadPhotos,
-  ]);
-
-  useEffect(() => {
-    void loadPage();
-  }, [loadPage]);
+    setLoading(true); setDetailsLoading(true); setError(""); setCached(false); setCompletionLoaded(false);
+    setPartsData(null);setPhotosData(null);
+    const jobPromise = loadJob().catch(e=>{setError(getErrorMessage(e));setJobData(null);}).finally(()=>setLoading(false));
+    const results = await Promise.allSettled([jobPromise,loadParts(),loadPhotos(),loadCompletion()]);
+    const failed=results.slice(1).map((r,i)=>r.status==="rejected"?["Parts","Photos","Completion"][i]:null).filter(Boolean);
+    if(failed.length)setError("Unable to load "+failed.join(", ")+". Refresh before updating or submitting.");
+    setDetailsLoading(false);
+  },[loadCompletion,loadJob,loadParts,loadPhotos]);
+  useEffect(()=>{void loadPage();},[loadPage]);
+  useEffect(()=>{
+    if(!draftDirty&&!checklistDirty)return;
+    const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue="";};
+    window.addEventListener("beforeunload",warn);
+    return()=>window.removeEventListener("beforeunload",warn);
+  },[draftDirty,checklistDirty]);
 
   const elapsedTime = useElapsedTime(
     jobData?.runningLabour?.startTime ?? null,
@@ -365,18 +386,12 @@ export default function TechnicianJobPage() {
     completion?.status ?? "",
   );
 
-  const completed =
-    ["submitted", "approved"].includes(
-      completionStatus,
-    ) ||
-    ["completed", "closed", "invoiced"].includes(
-      normalise(jobData?.job.status ?? ""),
-    );
-
-  const readOnly =
-    ["submitted", "approved"].includes(
-      completionStatus,
-    );
+  const completed = isTerminalJob(jobData?.job.status??"",assignmentStatus,completionStatus);
+  // A returned completion can be amended even when the original job is marked completed.
+  const readOnly = !completionLoaded || (completed && !(completionStatus==="rejected" && normalise(jobData?.job.status??"")==="completed"));
+  const recordsReady = completionLoaded && !!partsData && !!photosData && !detailsLoading;
+  const liveBlocked = !online || cached || uncertain || !recordsReady;
+  const busy = travelBusy || actionBusy!==null || partBusy || uploadingPhotos || checklistSaving || completionSaving || completionSubmitting;
 
   const travelling =
     assignmentStatus === "travelling";
@@ -414,6 +429,9 @@ export default function TechnicianJobPage() {
       "complete_job"
     >,
   ) {
+    if(readOnly || liveBlocked || travelBusy || mutationLock.current || checklistDirty)return;
+    if(!navigator.onLine){setError("Connect to record live time or travel.");return;}
+    mutationLock.current=true;
     setActionBusy(action);
     clearMessages();
 
@@ -453,20 +471,25 @@ export default function TechnicianJobPage() {
         actionResult.message || "Job updated.",
       );
 
+      if(action==="stop_labour"||action==="start_labour"){setCompletionForm(f=>({...f,labourChecked:false,signatureDataUrl:null,signatureStoragePath:null,customerConfirmation:false}));if(draftInitialised)setDraftDirty(true);}
       await loadJob();
+      setTravelRefreshToken(v=>v+1);
     } catch (caughtError) {
-      setError(getErrorMessage(caughtError));
+      setUncertain(true);
+      setError(getErrorMessage(caughtError)+" Check the recorded state and refresh before retrying.");
     } finally {
+      mutationLock.current=false;
       setActionBusy(null);
     }
   }
 
 
   async function saveServiceChecklist() {
-    if (!jobData?.job.isServiceJob || readOnly) {
+    if (!jobData?.job.isServiceJob || readOnly || mutationLock.current || uncertain) {
       return;
     }
 
+    mutationLock.current=true;
     setChecklistSaving(true);
     clearMessages();
 
@@ -499,19 +522,22 @@ export default function TechnicianJobPage() {
       setSuccess(
         getApiMessage(result, "Service checklist saved."),
       );
-      await loadJob();
+      setChecklistDirty(false);
+      if(response.status!==202)await loadJob();
     } catch (caughtError) {
       setError(getErrorMessage(caughtError));
     } finally {
+      mutationLock.current=false;
       setChecklistSaving(false);
     }
   }
 
   function openCompletionWizard() {
-    if (!jobData || readOnly) {
+    if (!jobData || readOnly || !recordsReady) {
       return;
     }
 
+    if(draftInitialised){setCompletionError("");setCompletionOpen(true);return;}
     const existingForm = completion
       ? formFromCompletion(completion)
       : {
@@ -524,6 +550,7 @@ export default function TechnicianJobPage() {
         };
 
     setCompletionForm(existingForm);
+    setDraftInitialised(true);
     setCompletionStep(1);
     setCompletionError("");
     setCompletionOpen(true);
@@ -532,6 +559,12 @@ export default function TechnicianJobPage() {
   async function saveCompletion(
     action: "save_draft" | "submit",
   ) {
+    if(readOnly||travelBusy||mutationLock.current||!recordsReady||uncertain)return;
+    if(action==="submit"){
+      if(liveBlocked||!navigator.onLine||jobData?.runningLabour||checklistDirty){setCompletionError("Refresh live records, save the checklist and stop the labour timer before submission.");return;}
+      try{if((await getOfflineQueueItems()).length>0){setCompletionError("Resolve saved offline changes in Sync Centre before final submission.");return;}}catch{setCompletionError("Unable to check offline changes. Reopen the workday and review Sync Centre.");return;}
+      if(mutationLock.current)return;
+    }
     if (action === "submit") {
       const confirmed = window.confirm(
         "Submit this completed job for office review?",
@@ -546,6 +579,7 @@ export default function TechnicianJobPage() {
       setCompletionSaving(true);
     }
 
+    mutationLock.current=true;
     setCompletionError("");
     setError("");
     setSuccess("");
@@ -589,6 +623,7 @@ export default function TechnicianJobPage() {
         result.queued === true;
 
       if (queued) {
+        setDraftDirty(false);
         setSuccess(
           getApiMessage(
             result,
@@ -615,6 +650,7 @@ export default function TechnicianJobPage() {
         ),
       );
 
+      setDraftDirty(false);
       setSuccess(completionResult.message);
 
       if (action === "submit") {
@@ -682,272 +718,54 @@ export default function TechnicianJobPage() {
       }
     } catch (caughtError) {
       setCompletionError(
-        getErrorMessage(caughtError),
+        getErrorMessage(caughtError)+" Check whether the record was saved before retrying.",
       );
+      if(action==="submit")setUncertain(true);
     } finally {
+      mutationLock.current=false;
       setCompletionSaving(false);
       setCompletionSubmitting(false);
     }
   }
 
-  async function addPart() {
-    if (readOnly) {
-      return;
-    }
-
-    clearMessages();
-
-    try {
-      const search = window.prompt(
-        "Enter a part number or part description:",
-      );
-
-      if (!search?.trim()) {
-        return;
-      }
-
-      const searchParams = new URLSearchParams({
-        q: search.trim(),
+  async function searchStock(query:string):Promise<StockChoice[]>{
+    if(!navigator.onLine)throw new Error("Connect to search current stock.");
+    const response=await authenticatedFetch(`/api/technician/jobs/${jobId}/parts?q=${encodeURIComponent(query)}`,{cache:"no-store"});
+    const result=await readJson(response);
+    if(!response.ok||response.headers.get("X-AgriCore-Offline")==="cache")throw new Error(getApiError(result,"Live stock search unavailable."));
+    return (result as TechnicianPartsResponse).stockItems;
+  }
+  async function savePart(choice:StockChoice|null,quantity:number){
+    if(readOnly||liveBlocked||mutationLock.current||!navigator.onLine||!picker)return false;
+    if(!validPartQuantity(String(quantity),picker==="add"?choice?.quantityInStock:undefined)||(picker==="add"&&!choice))return false;
+    const edit=picker!=="add"?picker:null;
+    mutationLock.current=true;setPartBusy(true);setPartError("");clearMessages();
+    try{
+      const response=await authenticatedFetch(`/api/technician/jobs/${jobId}/parts${edit?"/"+encodeURIComponent(edit.id):""}`,{
+        method:edit?"PATCH":"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(edit?{quantity,notes:edit.notes}:{stockItemId:choice!.id,quantity})
       });
-
-      const searchResponse =
-        await authenticatedFetch(
-          `/api/technician/jobs/${jobId}/parts?${searchParams.toString()}`,
-          {
-            cache: "no-store",
-          },
-        );
-
-      const searchResult: unknown =
-        await readJson(searchResponse);
-
-      if (!searchResponse.ok) {
-        throw new Error(
-          getApiError(
-            searchResult,
-            "Unable to search stock.",
-          ),
-        );
-      }
-
-      const available =
-        (
-          searchResult as TechnicianPartsResponse
-        ).stockItems.filter(
-          (item) => item.quantityInStock > 0,
-        );
-
-      if (available.length === 0) {
-        throw new Error(
-          "No available stock items matched that search.",
-        );
-      }
-
-      const menu = available
-        .slice(0, 10)
-        .map(
-          (item, index) =>
-            `${index + 1}. ${
-              item.partNumber
-                ? `${item.partNumber} — `
-                : ""
-            }${item.description} (stock ${item.quantityInStock})`,
-        )
-        .join("\n");
-
-      const selectedNumber = window.prompt(
-        `Select a part by entering its number:\n\n${menu}`,
-        "1",
-      );
-
-      if (!selectedNumber) {
-        return;
-      }
-
-      const selectedIndex =
-        Number(selectedNumber) - 1;
-
-      const selectedItem =
-        available[selectedIndex];
-
-      if (!selectedItem) {
-        throw new Error(
-          "The selected part number was invalid.",
-        );
-      }
-
-      const quantityValue = window.prompt(
-        `Quantity of ${selectedItem.description}:`,
-        "1",
-      );
-
-      if (!quantityValue) {
-        return;
-      }
-
-      const quantity = Number(quantityValue);
-
-      if (
-        !Number.isFinite(quantity) ||
-        quantity <= 0
-      ) {
-        throw new Error(
-          "Enter a valid quantity greater than zero.",
-        );
-      }
-
-      const response = await authenticatedFetch(
-        `/api/technician/jobs/${jobId}/parts`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            stockItemId: selectedItem.id,
-            quantity,
-          }),
-        },
-      );
-
-      const result: unknown = await readJson(response);
-
-      if (!response.ok) {
-        throw new Error(
-          getApiError(
-            result,
-            "Unable to add the part.",
-          ),
-        );
-      }
-
-      setSuccess(
-        getApiMessage(
-          result,
-          "Part added to job.",
-        ),
-      );
-
-      await loadParts();
-    } catch (caughtError) {
-      setError(getErrorMessage(caughtError));
-    }
+      const result=await readJson(response);
+      if(!response.ok)throw new Error(getApiError(result,"Part update failed."));
+      setSuccess(getApiMessage(result,"Part saved."));
+      setCompletionForm(f=>({...f,partsChecked:false,signatureDataUrl:null,signatureStoragePath:null,customerConfirmation:false}));if(draftInitialised)setDraftDirty(true);
+      await loadParts();return true;
+    }catch(e){setUncertain(true);setPartError(getErrorMessage(e)+" Check the parts register and stock before retrying. Refresh when verified.");return false;}
+    finally{mutationLock.current=false;setPartBusy(false);}
   }
-
-  async function editPart(
-    part: TechnicianJobPart,
-  ) {
-    if (readOnly) {
-      return;
-    }
-
-    const quantityValue = window.prompt(
-      `Update quantity for ${part.description}:`,
-      String(part.quantity),
-    );
-
-    if (quantityValue === null) {
-      return;
-    }
-
-    const quantity = Number(quantityValue);
-
-    if (
-      !Number.isFinite(quantity) ||
-      quantity <= 0
-    ) {
-      setError(
-        "Enter a valid quantity greater than zero.",
-      );
-      return;
-    }
-
-    clearMessages();
-
-    try {
-      const response = await authenticatedFetch(
-        `/api/technician/jobs/${jobId}/parts/${part.id}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            quantity,
-            notes: part.notes,
-          }),
-        },
-      );
-
-      const result: unknown = await readJson(response);
-
-      if (!response.ok) {
-        throw new Error(
-          getApiError(
-            result,
-            "Unable to update the part.",
-          ),
-        );
-      }
-
-      setSuccess(
-        getApiMessage(result, "Part updated."),
-      );
-
-      await loadParts();
-    } catch (caughtError) {
-      setError(getErrorMessage(caughtError));
-    }
-  }
-
-  async function deletePart(
-    part: TechnicianJobPart,
-  ) {
-    if (readOnly) {
-      return;
-    }
-
-    const confirmed = window.confirm(
-      `Remove ${part.description} from this job?`,
-    );
-
-    if (!confirmed) {
-      return;
-    }
-
-    clearMessages();
-
-    try {
-      const response = await authenticatedFetch(
-        `/api/technician/jobs/${jobId}/parts/${part.id}`,
-        {
-          method: "DELETE",
-        },
-      );
-
-      const result: unknown = await readJson(response);
-
-      if (!response.ok) {
-        throw new Error(
-          getApiError(
-            result,
-            "Unable to remove the part.",
-          ),
-        );
-      }
-
-      setSuccess(
-        getApiMessage(result, "Part removed."),
-      );
-
-      await loadParts();
-    } catch (caughtError) {
-      setError(getErrorMessage(caughtError));
-    }
+  async function deletePart(part:TechnicianJobPart){
+    if(readOnly||liveBlocked||mutationLock.current||!navigator.onLine||!window.confirm(`Remove ${part.description} from this job?`))return;
+    mutationLock.current=true;setPartBusy(true);clearMessages();
+    try{
+      const response=await authenticatedFetch(`/api/technician/jobs/${jobId}/parts/${encodeURIComponent(part.id)}`,{method:"DELETE"});
+      const result=await readJson(response);if(!response.ok)throw new Error(getApiError(result,"Unable to remove part."));
+      setSuccess(getApiMessage(result,"Part removed."));setCompletionForm(f=>({...f,partsChecked:false,signatureDataUrl:null,signatureStoragePath:null,customerConfirmation:false}));if(draftInitialised)setDraftDirty(true);await loadParts();
+    }catch(e){setUncertain(true);setError(getErrorMessage(e)+" Check the record and stock before retrying.");}
+    finally{mutationLock.current=false;setPartBusy(false);}
   }
 
   async function uploadPhotos(files: FileList) {
-    if (readOnly || files.length === 0) {
+    if (readOnly || liveBlocked || mutationLock.current || !navigator.onLine || files.length === 0) {
       return;
     }
 
@@ -977,6 +795,7 @@ export default function TechnicianJobPage() {
       return;
     }
 
+    mutationLock.current=true;
     setUploadingPhotos(true);
     clearMessages();
 
@@ -1017,14 +836,15 @@ export default function TechnicianJobPage() {
         } uploaded successfully.`,
       );
 
+      setCompletionForm(f=>({...f,photosChecked:false,signatureDataUrl:null,signatureStoragePath:null,customerConfirmation:false}));if(draftInitialised)setDraftDirty(true);
       await loadPhotos();
     } catch (caughtError) {
       setError(getErrorMessage(caughtError));
 
-      if (uploaded > 0) {
-        await loadPhotos();
-      }
+      setUncertain(true);
+      if(uploaded>0)await loadPhotos().catch(()=>undefined);
     } finally {
+      mutationLock.current=false;
       setUploadingPhotos(false);
     }
   }
@@ -1032,7 +852,7 @@ export default function TechnicianJobPage() {
   async function deletePhoto(
     photo: TechnicianJobPhoto,
   ) {
-    if (readOnly) {
+    if (readOnly || liveBlocked || mutationLock.current || !navigator.onLine) {
       return;
     }
 
@@ -1044,6 +864,8 @@ export default function TechnicianJobPage() {
       return;
     }
 
+    mutationLock.current=true;
+    setUploadingPhotos(true);
     clearMessages();
 
     try {
@@ -1071,10 +893,11 @@ export default function TechnicianJobPage() {
         getApiMessage(result, "Photo deleted."),
       );
 
+      setCompletionForm(f=>({...f,photosChecked:false,signatureDataUrl:null,signatureStoragePath:null,customerConfirmation:false}));if(draftInitialised)setDraftDirty(true);
       await loadPhotos();
     } catch (caughtError) {
       setError(getErrorMessage(caughtError));
-    }
+    } finally{mutationLock.current=false;setUploadingPhotos(false);}
   }
 
   function clearMessages() {
@@ -1101,7 +924,7 @@ export default function TechnicianJobPage() {
             href="/technician"
             className="font-bold text-[#103d2e]"
           >
-            ← Back to my jobs
+            Back to workday
           </Link>
 
           <div className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-6 font-semibold text-red-800">
@@ -1124,12 +947,13 @@ export default function TechnicianJobPage() {
   return (
     <main className="min-h-screen bg-transparent">
       <OfflineStatus />
-      <div className="mx-auto max-w-2xl px-4 py-5 sm:px-6">
+      <div className="mx-auto max-w-4xl px-3 py-4 sm:px-6">
         <Link
           href="/technician"
-          className="text-sm font-bold text-[#103d2e]"
+          onClick={e=>{if((draftDirty||checklistDirty)&&!window.confirm("Leave with unsaved job changes?"))e.preventDefault();}}
+          className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-emerald-700 dark:text-emerald-300"
         >
-          ← Back to my jobs
+          <ArrowLeft size={16}/> Back to workday
         </Link>
 
         <div className="mt-4">
@@ -1152,30 +976,16 @@ export default function TechnicianJobPage() {
           />
         </div>
 
-        {/* Technician quick navigation: anchors only, no extra requests or writes. */}
-        <nav aria-label="Jump to job section" className="mt-4 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-700 dark:bg-slate-900">
-          <p className="mb-2 px-1 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-300">Jump to</p>
-          <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: "thin" }}>
-            {[
-              { id: "tech-job-fault", label: "Fault" },
-              ...(jobData.job.isServiceJob ? [{ id: "tech-job-service", label: "Checklist" }] : []),
-              ...(fieldFeatures.travelTimeEnabled ? [{ id: "tech-job-travel", label: "Travel" }] : []),
-              { id: "tech-job-labour", label: "Labour" },
-              { id: "technician-parts-used", label: "Parts" },
-              { id: "tech-job-photos", label: "Photos" },
-              { id: "tech-job-completion", label: "Complete" },
-            ].map((item) => (
-              <a
-                key={item.id}
-                href={`#${item.id}`}
-                className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-800 transition hover:border-emerald-400 hover:bg-emerald-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:hover:bg-emerald-900"
-              >
-                {item.label}
-              </a>
-            ))}
-          </div>
-        </nav>
-
+        <div className="sticky top-0 z-20 mt-3 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+          <nav aria-label="Job workspace" className="grid grid-cols-5 gap-1">
+            {([{id:"overview",label:"Job",icon:Wrench},{id:"time",label:"Time",icon:Clock},{id:"parts",label:"Parts",icon:Package},{id:"photos",label:"Photos",icon:Camera},{id:"finish",label:"Finish",icon:ClipboardCheck}] as const).map(({id,label,icon:Icon})=><button type="button" key={id} aria-pressed={section===id} onClick={()=>setSection(id)} className={`flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 text-xs font-semibold ${section===id?"bg-emerald-700 text-white":"text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`}><Icon size={19}/>{label}</button>)}
+          </nav>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+          {(cached||!online)&&<span className="rounded-lg bg-amber-100 p-2 text-amber-900">Offline / saved records · only drafts and checklist can be saved until live refresh</span>}
+          {detailsLoading&&<span role="status">Loading job records…</span>}
+          {<button disabled={busy||detailsLoading} onClick={()=>{if((draftDirty||checklistDirty)&&!window.confirm("Refresh and discard unsaved edits?"))return;setDraftDirty(false);setChecklistDirty(false);setDraftInitialised(false);setUncertain(false);setPicker(null);void loadPage();}} className="inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 font-semibold"><RefreshCw size={15}/> Refresh records</button>}
+        </div>
         <JobWorkflow
           assignmentStatus={
             jobData.assignment.status
@@ -1194,62 +1004,19 @@ export default function TechnicianJobPage() {
           <Alert kind="success">{success}</Alert>
         ) : null}
 
-        <section id="tech-job-fault" className="scroll-mt-24 mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <p className="text-xs font-bold uppercase tracking-[0.14em] text-emerald-700">
-            Reported fault
-          </p>
-
-          <p className="mt-2 whitespace-pre-wrap text-base leading-7 text-slate-800">
-            {jobData.job.faultReported ||
-              "No fault description has been recorded."}
-          </p>
-        </section>
-
-
-        <MachineQuickView machine={jobData.machine} />
-
-        <RouteActions customer={jobData.customer} />
-
-        <SyncCentre />
-
-        {jobData.job.isServiceJob ? (
-          <div id="tech-job-service" className="scroll-mt-24">
-          <ServiceChecklistCard
-            programmeName={jobData.job.serviceProgrammeName}
-            items={serviceChecklist}
-            readOnly={readOnly}
-            saving={checklistSaving}
-            onChange={setServiceChecklist}
-            onSave={() => void saveServiceChecklist()}
-          />
-          </div>
-        ) : null}
-
-        {fieldFeatures.travelTimeEnabled ? (
-        <div id="tech-job-travel" className="scroll-mt-24">
-        <TravelCard
-          jobId={jobId}
-          disabled={readOnly}
-          completed={completed}
-          refreshToken={travelRefreshToken}
-          onChanged={() => void loadJob()}
-        />
-        </div>
-        ) : null}
-
         <QuickActions
           showTravelControls={fieldFeatures.travelTimeEnabled}
           travelling={travelling}
           arrived={arrived}
           working={working}
-          completed={completed}
-          busy={actionBusy !== null}
+          completed={completed || readOnly}
+          busy={busy || liveBlocked || checklistDirty}
           hasRunningLabour={Boolean(
             jobData.runningLabour,
           )}
           elapsedTime={elapsedTime}
           partsCount={
-            partsData?.parts.length ?? 0
+            partsData?.parts.length ?? null
           }
           onStartTravel={() =>
             void performAction("start_travel")
@@ -1264,17 +1031,74 @@ export default function TechnicianJobPage() {
                 : "start_labour",
             )
           }
-          onOpenParts={() =>
-            document
-              .getElementById(
-                "technician-parts-used",
-              )
-              ?.scrollIntoView({
-                behavior: "smooth",
-                block: "start",
-              })
-          }
+          onOpenParts={()=>setSection("parts")}
+          onComplete={()=>setSection("finish")}
         />
+        <div hidden={section!=="overview"}>
+        <section id="tech-job-fault" className="scroll-mt-24 mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+          <p className="text-xs font-bold uppercase tracking-[0.14em] text-emerald-700">
+            Reported fault
+          </p>
+
+          <p className="mt-2 whitespace-pre-wrap text-base leading-7 text-slate-800 dark:text-slate-200">
+            {jobData.job.faultReported ||
+              "No fault description has been recorded."}
+          </p>
+        </section>
+
+
+        <MachineQuickView machine={jobData.machine} />
+
+        <RouteActions customer={jobData.customer} />
+
+        <div className="mt-4"><SyncCentre /></div>
+
+        {jobData.job.isServiceJob ? (
+          <div id="tech-job-service" className="scroll-mt-24">
+          <ServiceChecklistCard
+            programmeName={jobData.job.serviceProgrammeName}
+            items={serviceChecklist}
+            readOnly={readOnly}
+            saving={checklistSaving || busy}
+            onChange={(items)=>{setServiceChecklist(items);setChecklistDirty(true);}}
+            onSave={() => void saveServiceChecklist()}
+          />
+          </div>
+        ) : null}
+
+        <CustomerCard
+          customer={jobData.customer}
+          machine={jobData.machine}
+        />
+
+        {jobData.assignment.notes ? (
+          <section className="mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <p className="text-xs font-bold uppercase tracking-[0.14em] text-emerald-700">
+              Scheduling notes
+            </p>
+
+            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">
+              {jobData.assignment.notes}
+            </p>
+          </section>
+        ) : null}
+
+        </div>
+        <div hidden={section!=="time"}>
+        {fieldFeatures.travelTimeEnabled && timeVisited ? (
+        <div id="tech-job-travel" className="scroll-mt-24">
+        <TravelCard
+          jobId={jobId}
+          disabled={liveBlocked||busy||checklistDirty||(!completed&&readOnly)}
+          gpsEnabled={fieldFeatures.gpsEnabled}
+          onBusy={setTravelBusy}
+          onUncertain={()=>setUncertain(true)}
+          completed={completed}
+          refreshToken={travelRefreshToken}
+          onChanged={async() => {if(!checklistDirty)await loadJob();}}
+        />
+        </div>
+        ) : null}
 
         <div id="tech-job-labour" className="scroll-mt-24">
 
@@ -1284,8 +1108,8 @@ export default function TechnicianJobPage() {
           }
           labourEntries={combinedLabourEntries}
           elapsedTime={elapsedTime}
-          busy={actionBusy !== null}
-          completed={completed}
+          busy={busy||liveBlocked||checklistDirty}
+          completed={readOnly||completed}
           onToggleLabour={() =>
             void performAction(
               jobData.runningLabour
@@ -1297,14 +1121,16 @@ export default function TechnicianJobPage() {
 
         </div>
 
+        </div>
+        <div hidden={section!=="parts"}>
         <div
           id="technician-parts-used"
           className="scroll-mt-4"
         >
-          <PartsCard
+          {!partsData?<p className="p-4 text-sm">Parts unavailable. Refresh records.</p>:<PartsCard
             parts={partRows}
-            readOnly={readOnly}
-            onAddPart={() => void addPart()}
+            readOnly={readOnly||liveBlocked||busy}
+            onAddPart={()=>{setPartError("");setPicker("add");}}
             onEditPart={(displayPart) => {
               const fullPart =
                 partsData?.parts.find(
@@ -1313,7 +1139,7 @@ export default function TechnicianJobPage() {
                 );
 
               if (fullPart) {
-                void editPart(fullPart);
+                setPartError("");setPicker(fullPart);
               }
             }}
             onDeletePart={(displayPart) => {
@@ -1327,10 +1153,10 @@ export default function TechnicianJobPage() {
                 void deletePart(fullPart);
               }
             }}
-          />
+          />}
         </div>
-
-
+        </div>
+        <div hidden={section!=="photos"}>
         <section id="tech-job-photos" className="scroll-mt-24 mt-4 rounded-2xl border border-white/50 bg-white/80 p-5 shadow-sm backdrop-blur-xl dark:border-slate-700/70 dark:bg-slate-900/75">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -1354,7 +1180,7 @@ export default function TechnicianJobPage() {
             <button
               type="button"
               disabled={
-                readOnly ||
+                readOnly || liveBlocked || busy ||
                 uploadingPhotos ||
                 (photosData?.remainingPhotos ?? 1) <= 0
               }
@@ -1371,7 +1197,7 @@ export default function TechnicianJobPage() {
             <button
               type="button"
               disabled={
-                readOnly ||
+                readOnly || liveBlocked || busy ||
                 uploadingPhotos ||
                 (photosData?.remainingPhotos ?? 1) <= 0
               }
@@ -1421,10 +1247,11 @@ export default function TechnicianJobPage() {
           </p>
         </section>
 
-        <PhotosCard
+        {photosData?<PhotosCard
           photos={photosData?.photos ?? []}
           uploading={uploadingPhotos}
-          readOnly={readOnly}
+          hideUpload
+          readOnly={readOnly||liveBlocked||busy}
           onUpload={(files) =>
             void uploadPhotos(files)
           }
@@ -1432,25 +1259,11 @@ export default function TechnicianJobPage() {
           onDeletePhoto={(photo) =>
             void deletePhoto(photo)
           }
-        />
+        />:<p className="p-4 text-sm">Photo records unavailable. Refresh records.</p>}
 
-        <CustomerCard
-          customer={jobData.customer}
-          machine={jobData.machine}
-        />
-
-        {jobData.assignment.notes ? (
-          <section className="mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-xs font-bold uppercase tracking-[0.14em] text-emerald-700">
-              Scheduling notes
-            </p>
-
-            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">
-              {jobData.assignment.notes}
-            </p>
-          </section>
-        ) : null}
-
+        </div>
+        <div hidden={section!=="finish"}>
+        <section className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900"><h2 className="text-lg font-bold">Review job for office</h2><div className="mt-3 grid grid-cols-3 gap-2 text-center text-sm">{[[partsData?.parts.length,"Parts"],[photosData?.photos.length,"Photos"],[combinedLabourEntries.filter(e=>e.entryStatus!=="running").length,"Labour entries"]].map(([count,label])=><div key={String(label)} className="rounded-xl bg-slate-100 p-3 dark:bg-slate-800"><p className="text-lg font-bold">{count??"—"}</p>{label}</div>)}</div>{jobData.runningLabour&&<p className="mt-3 text-sm text-amber-700">Stop the running labour timer before submitting.</p>}{checklistDirty&&<p className="mt-2 text-sm text-amber-700">Save the service checklist before submitting.</p>}<p className="mt-3 text-sm text-slate-500">Completion is sent for office review, not automatically invoiced.</p></section>
         {completion?.status === "rejected" &&
         completion.rejectionReason ? (
           <section className="mt-4 rounded-2xl border border-red-200 bg-red-50 p-5">
@@ -1468,7 +1281,7 @@ export default function TechnicianJobPage() {
           id="tech-job-completion"
           type="button"
           disabled={
-            readOnly ||
+            readOnly || !recordsReady || busy ||
             actionBusy !== null ||
             completionSaving ||
             completionSubmitting
@@ -1484,17 +1297,20 @@ export default function TechnicianJobPage() {
                 ? "Amend and resubmit completion"
                 : completionStatus === "draft"
                   ? "Continue completion draft"
-                  : "Complete job"}
+                  : draftDirty?"Resume unsaved completion":"Complete job"}
         </button>
 
         <Link
           href={`/jobs/${jobData.job.id}`}
+          onClick={e=>{if((draftDirty||checklistDirty)&&!window.confirm("Leave with unsaved job changes?"))e.preventDefault();}}
           className="mt-3 flex min-h-12 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700"
         >
           Open full office job card
         </Link>
+        </div>
       </div>
 
+      {picker&&<><PartPicker key={picker==="add"?"add":picker.id} initial={partsData?.stockItems??[]} edit={picker==="add"?undefined:picker} busy={partBusy} blocked={uncertain} error={partError} onSearch={searchStock} onSave={savePart} onClose={()=>setPicker(null)}/></>}
       <PhotoViewer
         photo={selectedPhoto}
         onClose={() => setSelectedPhoto(null)}
@@ -1520,7 +1336,8 @@ export default function TechnicianJobPage() {
               entry.entryStatus !== "running",
           ).length
         }
-        onChange={setCompletionForm}
+        submitBlocked={liveBlocked||!!jobData.runningLabour||checklistDirty}
+        onChange={(form)=>{setCompletionForm(form);setDraftDirty(true);}}
         onStepChange={setCompletionStep}
         onClose={() => {
           if (
@@ -1551,6 +1368,7 @@ function Alert({
 }) {
   return (
     <div
+      role={kind==="error"?"alert":"status"}
       className={`mt-4 rounded-xl border p-4 text-sm font-semibold ${
         kind === "error"
           ? "border-red-200 bg-red-50 text-red-700"

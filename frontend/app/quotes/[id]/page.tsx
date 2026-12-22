@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { getActiveCompany } from "@/lib/client/active-company";
+import { scopedRegisterHref } from "@/lib/commercial/worklist";
 import Card from "../../../Components/ui/Card";
 import { useRegionalFormatters } from "@/lib/client/use-regional-formatters";
 import PartsQuoteReservationActions from "../../../Components/quotes/PartsQuoteReservationActions";
@@ -403,7 +404,7 @@ export default function QuoteDetailPage() {
       return;
     }
 
-    router.push("/quotes");
+    router.push(scopedRegisterHref("/quotes",quote.commercial_type ?? ""));
     router.refresh();
   };
 
@@ -444,7 +445,7 @@ export default function QuoteDetailPage() {
       <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
         <div>
           <Link
-            href="/quotes"
+            href={scopedRegisterHref("/quotes",quote.commercial_type ?? "")}
             className="text-sm font-semibold text-green-700 hover:underline"
           >
             ← Back to Quotes
@@ -569,7 +570,7 @@ export default function QuoteDetailPage() {
                 </p>
                 {quote.machine_id ? (
                   <Link
-                    href={`/machines/${quote.machine_id}`}
+                    href={`/customers/${quote.customer_id}/machines/${quote.machine_id}`}
                     className="mt-2 block text-lg font-bold text-[#103d2e] hover:underline"
                   >
                     {getMachineName(machine)}

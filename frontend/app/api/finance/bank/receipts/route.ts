@@ -1,13 +1,13 @@
+import { canManageCompanyBank } from "@/lib/finance/bank-access";
 import { NextRequest, NextResponse } from 'next/server';
 import { requireApiModule } from '@/lib/modules/api-access';
 import { getAuthenticatedUserContext } from '@/lib/auth/require-permission';
 import { createSupabaseAdmin } from '@/lib/payments/supabase-admin';
-import { canManageCompany } from '@/lib/platform/core';
 export const dynamic='force-dynamic';
 export async function POST(request:NextRequest){
  const gate=await requireApiModule('financial_control'); if(gate)return gate;
  const auth=await getAuthenticatedUserContext(); if(!auth)return NextResponse.json({error:'Authentication required'},{status:401});
- if(!canManageCompany(auth)&&!auth.permissions.includes('finance.manage'))return NextResponse.json({error:'Finance management required'},{status:403});
+ if(!canManageCompanyBank(auth))return NextResponse.json({error:'Finance management required'},{status:403});
  if(request.headers.get('origin')!==request.nextUrl.origin)return NextResponse.json({error:'Invalid origin'},{status:403});
  const body=await request.json().catch(()=>({})); const db=createSupabaseAdmin();
  const id=String(body.transaction_id??''); if(!/^[0-9a-f-]{36}$/i.test(id))return NextResponse.json({error:'Invalid transaction'},{status:400});
@@ -28,7 +28,7 @@ const escapeHtml=(v:unknown)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;',
 export async function GET(request:NextRequest){
  const gate=await requireApiModule('financial_control');if(gate)return gate;
  const auth=await getAuthenticatedUserContext();if(!auth)return NextResponse.json({error:'Authentication required'},{status:401});
- if(!canManageCompany(auth)&&!auth.permissions.includes('finance.manage'))return NextResponse.json({error:'Finance management required'},{status:403});
+ if(!canManageCompanyBank(auth))return NextResponse.json({error:'Finance management required'},{status:403});
  const id=request.nextUrl.searchParams.get('transaction_id')??'';if(!/^[0-9a-f-]{36}$/i.test(id))return NextResponse.json({error:'Invalid transaction'},{status:400});
  const db=createSupabaseAdmin();const r=await db.from('finance_bank_invoice_receipts').select('invoice_id,amount,recorded_at').eq('company_id',auth.companyId).eq('bank_transaction_id',id).maybeSingle();
  if(r.error||!r.data)return NextResponse.json({error:'No invoice receipt recorded for this transaction'},{status:404});

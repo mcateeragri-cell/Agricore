@@ -9,17 +9,20 @@ import {
   useState,
 } from "react";
 
+import { clearViews } from "@/lib/directory-view-memory";
+import { workspaceKey } from "@/lib/customer-machine-workspace";
 import DesktopSidebar from "./navigation/desktop-sidebar";
 import MobileBottomNav from "./navigation/mobile-bottom-nav";
 import MobileDrawer from "./navigation/mobile-drawer";
 import MobileTopBar from "./navigation/mobile-top-bar";
 import SubscriptionAccessGate from "./platform/subscription-access-gate";
-import AssistantWidget from "./assistant/AssistantWidget";
+import AssistantLauncher from "./assistant/AssistantLauncher";
 import ModuleAccessGate from "./platform/module-access-gate";
 import CompanyThemeProvider from "./theme/company-theme-provider";
 import GlobalSearch from "./search/global-search";
 import MfaAccessGate from "./security/mfa-access-gate";
 import {
+  NavigationUserProvider,
   useNavigationUser,
 } from "./navigation/use-navigation-user";
 
@@ -69,6 +72,24 @@ export default function AppShell({
 }: AppShellProps) {
   const pathname = usePathname();
 
+  const isShelllessRoute =
+    shelllessRoutes.some(
+      (route) =>
+        pathname === route ||
+        pathname.startsWith(
+          `${route}/`,
+        ),
+    );
+
+  if (isShelllessRoute) return <>{children}</>;
+  return (
+    <NavigationUserProvider>
+      <WorkspaceShell pathname={pathname}>{children}</WorkspaceShell>
+    </NavigationUserProvider>
+  );
+}
+
+function WorkspaceShell({ children, pathname }: AppShellProps & { pathname: string }) {
   const [
     mobileMenuOpen,
     setMobileMenuOpen,
@@ -84,14 +105,8 @@ export default function AppShell({
     switchBranch,
   } = useNavigationUser();
 
-  const isShelllessRoute =
-    shelllessRoutes.some(
-      (route) =>
-        pathname === route ||
-        pathname.startsWith(
-          `${route}/`,
-        ),
-    );
+  const viewScope = workspaceKey(userState);
+  useEffect(() => () => clearViews(), [viewScope]);
 
   const closeMobileMenu =
     useCallback(() => {
@@ -104,10 +119,6 @@ export default function AppShell({
     pathname,
     closeMobileMenu,
   ]);
-
-  if (isShelllessRoute) {
-    return <>{children}</>;
-  }
 
   return (
     <div className="min-h-dvh w-full min-w-0 overflow-x-clip lg:flex">
@@ -129,9 +140,14 @@ export default function AppShell({
       />
 
       <div className="w-full min-w-0 flex-1">
-        {userState.enabledFeatures.includes("global_search") ? <GlobalSearch /> : null}
+        {userState.enabledFeatures.includes("global_search") ? (
+          <div className="lg:flex lg:items-center lg:justify-end lg:border-b lg:border-[var(--border-soft)] lg:bg-[var(--surface)] lg:px-5 lg:py-2">
+            <GlobalSearch />
+          </div>
+        ) : null}
 
         <MobileTopBar
+          searchEnabled={userState.enabledFeatures.includes("global_search")}
           onOpenMenu={() =>
             setMobileMenuOpen(true)
           }
@@ -149,13 +165,13 @@ export default function AppShell({
               <ModuleAccessGate pathname={pathname} enabledFeatures={userState.enabledFeatures} loading={loading}>
                 {children}
               </ModuleAccessGate>
-              <AssistantWidget key={userState.activeCompany?.id ?? "none"} companyId={userState.activeCompany?.id} />
+              <AssistantLauncher key={userState.activeCompany?.id ?? "none"} userState={userState} loading={loading} />
               </SubscriptionAccessGate>
           </MfaAccessGate>
         </main>
       </div>
 
-      <MobileDrawer
+      {mobileMenuOpen && <MobileDrawer
         open={mobileMenuOpen}
         pathname={pathname}
         userState={userState}
@@ -168,7 +184,7 @@ export default function AppShell({
         onSwitchCompany={switchCompany}
         onSwitchBranch={switchBranch}
         onClose={closeMobileMenu}
-      />
+      />}
 
       <MobileBottomNav
         pathname={pathname}

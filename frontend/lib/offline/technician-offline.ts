@@ -1,5 +1,8 @@
 "use client";
 
+import { supabase } from "@/lib/supabase";
+import { offlineDraftAllowed } from "@/lib/technician-workday";
+
 const DB_NAME = "agricore-offline-v1";
 const DB_VERSION = 2;
 const CACHE_STORE = "api-cache";
@@ -20,6 +23,8 @@ export type OfflineQueueItem = {
   attempts: number;
   lastError: string | null;
   nextAttemptAt: string | null;
+  scope?: string;
+  reviewRequired?: boolean;
 };
 
 type CachedResponse = {
@@ -231,7 +236,7 @@ async function requestBackgroundSync() {
   }
 }
 
-async function enqueue(input: RequestInfo | URL, init: RequestInit) {
+async function enqueue(input: RequestInfo | URL, init: RequestInit, scope: string) {
   const headers = new Headers(init.headers);
   headers.delete("authorization");
 
@@ -243,6 +248,7 @@ async function enqueue(input: RequestInfo | URL, init: RequestInit) {
   const item: OfflineQueueItem = {
     id: crypto.randomUUID(),
     url: cacheKey(input),
+    scope,
     method: (init.method ?? "POST").toUpperCase(),
     headers: serialisedHeaders,
     body: typeof init.body === "string" ? init.body : null,
@@ -252,55 +258,77 @@ async function enqueue(input: RequestInfo | URL, init: RequestInit) {
     nextAttemptAt: null,
   };
 
+  const existing = (await storeGetAll<OfflineQueueItem>(QUEUE_STORE)).filter(row=>row.scope===scope&&row.url===item.url&&row.method===item.method);
+  if(existing.length) throw new Error("A saved change is already waiting for this record. Sync and refresh before saving again.");
   await storePut(QUEUE_STORE, item);
-  await requestBackgroundSync();
+  void requestBackgroundSync();
   await emitSnapshot();
   return item;
 }
 
+// Scope is verified against server context in this document. Never reuse legacy URL-only
+// caches or assume that the active company cookie is readable while offline.
+let verifiedScope: { userId: string; key: string } | null = null;
+let scopeRequest: Promise<{ userId: string; key: string }> | null = null;
+async function technicianScope(force = false) {
+  const { data } = await supabase.auth.getSession();
+  const userId = data.session?.user.id;
+  if (!userId) throw new Error("Sign in to access technician records.");
+  if (verifiedScope?.userId !== userId) verifiedScope = null;
+  if (!force && verifiedScope) return verifiedScope;
+  if (!navigator.onLine) throw new Error("Connect once to verify your company before accessing saved technician records.");
+  if (!scopeRequest) scopeRequest = (async () => {
+    const response = await fetch("/api/auth/company-context", { cache: "no-store", credentials: "same-origin" });
+    const body = await response.json();
+    if (!response.ok || body.user?.id !== userId || !body.activeCompany?.id) throw new Error("Unable to verify technician company.");
+    return { userId, key: JSON.stringify([userId, body.activeCompany.id, body.activeBranchId ?? null]) };
+  })().finally(()=> { scopeRequest = null; });
+  const scope = await scopeRequest;
+  if (scope.userId !== userId) throw new Error("Account changed. Sign in again.");
+  verifiedScope = scope;
+  return scope;
+}
 export async function offlineFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
   _getAccessToken?: () => Promise<string | null>,
 ): Promise<Response> {
   if (!isBrowser()) return fetch(input, init);
-
+  const path = new URL(cacheKey(input), window.location.origin);
+  if (path.origin !== window.location.origin || !path.pathname.startsWith("/api/technician/")) return fetch(input, init);
+  const scope = await technicianScope();
+  const headers = new Headers(init.headers);
+  headers.set("X-AgriCore-Technician-Scope", scope.key);
+  const scopedInit = { ...init, headers };
   const method = (init.method ?? "GET").toUpperCase();
-  const key = cacheKey(input);
-
-  if (["GET", "HEAD"].includes(method)) {
-    try {
-      const response = await fetch(input, init);
-      if (response.ok && method === "GET") {
-        await cacheResponse(key, response);
-      }
-      return response;
-    } catch (error) {
+  const key = scope.key + ":" + cacheKey(input);
+  if (method === "GET" || method === "HEAD") {
+    let response: Response;
+    try { response = await fetch(input, scopedInit); }
+    catch (error) {
       const cached = await cachedResponse(key);
       if (cached) return cached;
       throw error;
     }
-  }
-
-  if (!navigator.onLine && isJsonMutation(init)) {
-    const item = await enqueue(input, init);
-    return makeQueuedResponse(item);
-  }
-
-  try {
-    const response = await fetch(input, init);
-
-    if (response.status >= 500 && isJsonMutation(init)) {
-      const item = await enqueue(input, init);
-      return makeQueuedResponse(item);
+    if (response.status===401||response.status===403) verifiedScope=null;
+    if (response.ok && method === "GET") {
+      try { await cacheResponse(key, response); } catch { /* Storage problems must not hide a successful live read. */ }
     }
-
     return response;
-  } catch (error) {
-    if (!isJsonMutation(init)) throw error;
-    const item = await enqueue(input, init);
+  }
+  if (!navigator.onLine) {
+    let body: unknown;
+    try { body=JSON.parse(typeof init.body==="string"?init.body:"{}"); } catch { body=null; }
+    if (!offlineDraftAllowed(path.pathname, method, body)) throw new Error("This action needs a live connection. It has not been queued.");
+    const item = await enqueue(input, scopedInit, scope.key);
     return makeQueuedResponse(item);
   }
+  // An interrupted or 5xx response may have committed. Never auto-replay it.
+  const pending = await storeGetAll<OfflineQueueItem>(QUEUE_STORE);
+  if (pending.some(item=>item.scope===scope.key&&item.url===cacheKey(input))) throw new Error("Resolve the saved change for this record in Sync Centre before updating it again.");
+  const response=await fetch(input, scopedInit);
+  if(response.status===401||response.status===403)verifiedScope=null;
+  return response;
 }
 
 function retryDelay(attempts: number) {
@@ -364,6 +392,10 @@ export async function flushOfflineQueue(
     const now = Date.now();
 
     for (const item of items) {
+      if (item.reviewRequired) continue;
+      if (!item.scope) {
+        item.reviewRequired = true; item.attempts += 1; item.lastError = "Previous-version change: account/company not verified. Inspect in office before discarding."; await storePut(QUEUE_STORE, item); continue;
+      }
       if (!options.force && !canAttempt(item, now)) continue;
 
       refreshSyncLock();
@@ -374,7 +406,11 @@ export async function flushOfflineQueue(
         break;
       }
 
+      let currentScope: { userId: string; key: string };
+      try { currentScope = await technicianScope(true); } catch { await recordLastError("Could not verify company for sync."); break; }
+      if (item.scope !== currentScope.key) { await recordLastError("A saved change belongs to a different workspace. Switch to that workspace to sync."); continue; }
       const headers = new Headers(item.headers);
+      headers.set("X-AgriCore-Technician-Scope",currentScope.key);
       headers.set("Authorization", `Bearer ${token}`);
       headers.set("X-AgriCore-Offline-Replay", item.id);
 
@@ -386,25 +422,26 @@ export async function flushOfflineQueue(
           cache: "no-store",
         });
 
-        if (response.ok || response.status === 409) {
+        if (response.ok) {
           await storeDelete(QUEUE_STORE, item.id);
           await recordLastError(null);
           continue;
         }
 
         item.attempts += 1;
-        item.lastError = `HTTP ${response.status}`;
+        item.lastError = `HTTP ${response.status}: review needed before retrying.`;
+        item.reviewRequired = true;
         item.nextAttemptAt = new Date(
           Date.now() + retryDelay(item.attempts),
         ).toISOString();
         await storePut(QUEUE_STORE, item);
         await recordLastError(item.lastError);
 
-        if (response.status === 401 || response.status === 403) break;
+        break;
       } catch (error) {
         item.attempts += 1;
-        item.lastError =
-          error instanceof Error ? error.message : "Network error";
+        item.reviewRequired = true;
+        item.lastError = "Sync outcome uncertain. Check the record before retrying: " + (error instanceof Error ? error.message : "Network error");
         item.nextAttemptAt = new Date(
           Date.now() + retryDelay(item.attempts),
         ).toISOString();
@@ -422,8 +459,8 @@ export async function flushOfflineQueue(
         value: new Date().toISOString(),
       });
       await recordLastError(null);
-    } else {
-      await requestBackgroundSync();
+    } else if(remaining.some(item=>!item.reviewRequired && item.scope)) {
+      void requestBackgroundSync();
     }
   } finally {
     syncing = false;

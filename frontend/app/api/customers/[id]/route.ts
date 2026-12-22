@@ -52,7 +52,7 @@ export async function PATCH(
     );
   }
 
-  if (!canEditCustomer(auth.permissions)) {
+  if (!canEditCustomer(auth.permissions) || ["read_only","technician","apprentice"].includes(auth.role)) {
     return NextResponse.json(
       {
         error:
@@ -135,7 +135,7 @@ export async function PATCH(
 
   const supabase = await createSupabaseServerClient();
 
-  const { data, error } = await supabase
+  let query = supabase
     .from("customers")
     .update({
       contact_name: contactName || null,
@@ -149,9 +149,11 @@ export async function PATCH(
       notes: notes || null,
     })
     .eq("id", customerId)
-    .eq("company_id", auth.companyId)
-    .select("*")
-    .maybeSingle();
+    .eq("company_id", auth.companyId);
+  const ids=auth.activeBranchId?auth.accessibleOperationalBranchIds.filter(id=>id===auth.activeBranchId):auth.operationsScope==="company"?null:auth.accessibleOperationalBranchIds;
+  if(ids!==null&&ids.length===0)return NextResponse.json({error:"No authorised depot is selected."},{status:403});
+  if(ids!==null)query=query.in("branch_id",ids);
+  const {data,error}=await query.select("*").maybeSingle();
 
   if (error) {
     console.error("Unable to update customer:", error);
@@ -181,6 +183,7 @@ export async function PATCH(
   return NextResponse.json({
     customer: {
       id: data.id,
+      branchId: data.branch_id??null,
       name: data.contact_name ?? "",
       businessName: data.business_name ?? "",
       customerType: data.customer_type ?? "Farm",

@@ -4,12 +4,14 @@ import type { HourReading } from "./types";
 
 type HourHistoryProps = {
   readings: HourReading[];
-  onRecordHours: () => void;
+  total?: number|null;
+  onRecordHours?: () => void;
 };
 
 export default function HourHistory({
   readings,
   onRecordHours,
+  total,
 }: HourHistoryProps) {
   return (
     <Card className="overflow-hidden">
@@ -21,11 +23,12 @@ export default function HourHistory({
           </p>
         </div>
 
-        <Button type="button" onClick={onRecordHours}>
+        {onRecordHours&&<Button type="button" onClick={onRecordHours}>
           + Record hours
-        </Button>
+        </Button>}
       </div>
 
+      {total!==null&&total!==undefined&&total>readings.length&&<p className="p-3 text-sm">Latest {readings.length} of {total} recorded readings.</p>}
       {readings.length === 0 ? (
         <div className="p-10 text-center">
           <p className="font-semibold text-slate-700">
@@ -65,8 +68,8 @@ export default function HourHistory({
                     </td>
                     <td className="px-6 py-4">
                       {increase === null
-                        ? "Opening reading"
-                        : `+${increase.toLocaleString()} hrs`}
+                        ? "—"
+                        : `${increase>=0?"+":""}${increase.toLocaleString()} hrs`}
                     </td>
                     <td className="px-6 py-4">
                       <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold capitalize text-slate-700">

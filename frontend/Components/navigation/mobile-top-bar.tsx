@@ -7,10 +7,12 @@ import { Search } from "lucide-react";
 
 type MobileTopBarProps = {
   onOpenMenu: () => void;
+  searchEnabled: boolean;
 };
 
 export default function MobileTopBar({
   onOpenMenu,
+  searchEnabled,
 }: MobileTopBarProps) {
   return (
     <header className="agricore-glass sticky top-0 z-30 border-x-0 border-t-0 lg:hidden">
@@ -28,14 +30,14 @@ export default function MobileTopBar({
           <CompanyBrand compact />
         </div>
 
-        <button
+        {searchEnabled && <button
           type="button"
           onClick={() => window.dispatchEvent(new Event("agricore:open-search"))}
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-soft)] bg-[var(--surface-muted)] text-[var(--text-primary)] transition active:scale-95 active:bg-[var(--surface-strong)]"
           aria-label="Search AgriCore"
         >
           <Search className="h-5 w-5" />
-        </button>
+        </button>}
       </div>
     </header>
   );

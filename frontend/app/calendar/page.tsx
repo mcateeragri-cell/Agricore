@@ -6,8 +6,12 @@ import {
   useEffect,
   useMemo,
   useState,
+  useRef,
 } from "react";
 
+import { useNavigationUser } from "@/Components/navigation/use-navigation-user";
+import { workspaceKey } from "@/lib/customer-machine-workspace";
+import { byTechnician, clippedHours, matchesPlanner, isUrgent } from "@/lib/service/planner";
 import { supabase } from "@/lib/supabase";
 
 import type {
@@ -43,12 +47,25 @@ const eventTypeLabels: Record<string, string> = {
 };
 
 export default function CalendarPage() {
+  const {userState, loading, switchingCompany, switchingBranch} = useNavigationUser();
+  if (loading || switchingCompany || switchingBranch) return <CalendarLoadingState />;
+  return <CalendarWorkspace key={workspaceKey(userState)} />;
+}
+
+function CalendarWorkspace() {
   const [weekStart, setWeekStart] = useState<Date>(() =>
     getStartOfWeek(new Date()),
   );
 
-  const [calendarData, setCalendarData] =
-    useState<CalendarResponse | null>(null);
+  const [loaded, setLoaded] = useState<{week:string; data:CalendarResponse} | null>(null);
+  const weekKey = weekStart.toISOString();
+  const calendarData = loaded?.week === weekKey ? loaded.data : null;
+  const activeWeek = useRef(weekKey);
+  activeWeek.current = weekKey;
+  const requestId = useRef(0);
+  const [dayFilter, setDayFilter] = useState("all");
+  const [scheduleTarget, setScheduleTarget] = useState<{date:Date; userId:string} | null>(null);
+  const [backlogOpen, setBacklogOpen] = useState(false);
 
   const [selectedTechnicianId, setSelectedTechnicianId] =
     useState<string>("all");
@@ -85,6 +102,9 @@ export default function CalendarPage() {
   );
 
   const loadCalendar = useCallback(async () => {
+    if (activeWeek.current !== weekKey) return;
+    const id = ++requestId.current;
+    const current = () => id === requestId.current && activeWeek.current === weekKey;
     setLoading(true);
     setError("");
 
@@ -138,14 +158,15 @@ export default function CalendarPage() {
         );
       }
 
-      setCalendarData(result);
+      if (current()) setLoaded({week:weekKey, data:result});
     } catch (caughtError: unknown) {
       console.error(
         "Unable to load calendar:",
         caughtError,
       );
 
-      setCalendarData(null);
+      if (!current()) return;
+      setLoaded(null);
 
       setError(
         caughtError instanceof Error
@@ -153,12 +174,13 @@ export default function CalendarPage() {
           : "Unable to load the calendar.",
       );
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [weekStart, weekEnd]);
+  }, [weekStart, weekEnd, weekKey]);
 
   useEffect(() => {
     void loadCalendar();
+    return () => { requestId.current++; };
   }, [loadCalendar]);
 
   const visibleTechnicians = useMemo(() => {
@@ -219,7 +241,7 @@ export default function CalendarPage() {
   const unscheduledJobs = useMemo(() => {
     return (calendarData?.jobs ?? [])
       .filter(
-        (job) => !assignedJobIds.has(job.id),
+        (job) => !assignedJobIds.has(job.id) && !["completed","cancelled","canceled","closed","invoiced"].includes(normaliseValue(job.status)),
       )
       .sort((firstJob, secondJob) => {
         const priorityDifference =
@@ -241,39 +263,19 @@ export default function CalendarPage() {
       });
   }, [calendarData?.jobs, assignedJobIds]);
 
-  const scheduledHours = useMemo(() => {
-    return (
-      calendarData?.assignments ?? []
-    ).reduce(
-      (
-        total: number,
-        assignment: CalendarJobAssignment,
-      ) => {
-        const startTime = new Date(
-          assignment.scheduledStart,
-        ).getTime();
-
-        const endTime = new Date(
-          assignment.scheduledEnd,
-        ).getTime();
-
-        if (
-          Number.isNaN(startTime) ||
-          Number.isNaN(endTime) ||
-          endTime <= startTime
-        ) {
-          return total;
-        }
-
-        return (
-          total +
-          (endTime - startTime) / 3_600_000
-        );
-      },
-      0,
-    );
-  }, [calendarData?.assignments]);
-
+  const displayedDays = dayFilter === "all" ? days : days.filter(day=>String(day.date.getDay())===dayFilter);
+  const visibleStart = displayedDays[0]?.date ?? weekStart;
+  const visibleEnd = dayFilter === "all" ? weekEnd : addDays(visibleStart,1);
+  const visibleIds = new Set(visibleTechnicians.map(tech=>tech.id));
+  const visibleAssignments = (calendarData?.assignments ?? []).filter(a=>visibleIds.has(a.userId) && clippedHours(a.scheduledStart,a.scheduledEnd,visibleStart,visibleEnd)>0);
+  const visibleEvents = (calendarData?.events ?? []).filter(e=>visibleIds.has(e.userId) && clippedHours(e.startsAt,e.endsAt,visibleStart,visibleEnd)>0);
+  const scheduledHours = visibleAssignments.reduce((total,a)=>total+clippedHours(a.scheduledStart,a.scheduledEnd,visibleStart,visibleEnd),0);
+  const canManage = calendarData?.canManage === true;
+  const selectScheduleTarget = (date:Date,userId:string) => {
+    setScheduleTarget({date,userId});
+    setBacklogOpen(true);
+    requestAnimationFrame(()=>document.getElementById("calendar-backlog")?.scrollIntoView({block:"start",behavior:"smooth"}));
+  };
   async function createAssignment({
     jobId,
     userId,
@@ -456,25 +458,28 @@ export default function CalendarPage() {
   }
 
   function showPreviousWeek() {
+    setScheduleTarget(null);
     setWeekStart((currentWeekStart) =>
       addDays(currentWeekStart, -7),
     );
   }
 
   function showCurrentWeek() {
+    setScheduleTarget(null);
     setWeekStart(
       getStartOfWeek(new Date()),
     );
   }
 
   function showNextWeek() {
+    setScheduleTarget(null);
     setWeekStart((currentWeekStart) =>
       addDays(currentWeekStart, 7),
     );
   }
 
 return (
-  <main className="min-w-0 flex-1 bg-slate-100">
+  <main className="min-w-0 flex-1 bg-slate-50">
     <div className="mx-auto max-w-[1800px] px-4 py-6 sm:px-6 lg:px-8">
           <CalendarHeader
             weekStart={weekStart}
@@ -488,33 +493,19 @@ return (
             }}
           />
 
-          <CalendarSummary
-            technicianCount={
-              calendarData?.technicians.length ??
-              0
-            }
-            assignmentCount={
-              calendarData?.assignments.length ??
-              0
-            }
-            eventCount={
-              calendarData?.events.length ?? 0
-            }
-            scheduledHours={scheduledHours}
-          />
-
-          <UnscheduledJobsPanel
-            jobs={unscheduledJobs}
-            customersById={customersById}
-            machinesById={machinesById}
-            onSchedule={setJobToSchedule}
-          />
+          <CalendarSummary technicianCount={visibleTechnicians.length} assignmentCount={visibleAssignments.length}
+            eventCount={visibleEvents.length} scheduledHours={scheduledHours} />
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <Link href="/workshop" className="rounded-lg border bg-white px-3 py-2 text-sm font-semibold text-slate-700">Workshop board</Link>
+            <Link href="/dispatch" className="rounded-lg border bg-white px-3 py-2 text-sm font-semibold text-slate-700">Dispatch</Link>
+            {canManage && <button type="button" onClick={()=>{setScheduleTarget(null);setBacklogOpen(true);requestAnimationFrame(()=>document.getElementById("calendar-backlog")?.scrollIntoView({block:"start",behavior:"smooth"}));}} className="rounded-lg bg-[#103d2e] px-3 py-2 text-sm font-semibold text-white">Schedule work · {unscheduledJobs.length} not on this week</button>}
+          </div>
 
           <section className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="flex flex-col gap-4 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  Weekly planner
+                  {dayFilter === "all" ? "Weekly planner" : "Day planner"}
                 </h2>
 
                 <p className="mt-1 text-sm text-slate-500">
@@ -524,6 +515,10 @@ return (
               </div>
 
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <select aria-label="Day view" value={dayFilter} onChange={e=>setDayFilter(e.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900">
+                  <option value="all">Full week</option>
+                  {days.map(day=><option key={day.key} value={day.date.getDay()}>{day.dayName} {day.dayNumber}</option>)}
+                </select>
                 <label
                   htmlFor="technician-filter"
                   className="text-sm font-semibold text-slate-700"
@@ -559,7 +554,7 @@ return (
               </div>
             </div>
 
-            {loading ? (
+            {loading || (!calendarData && !error) ? (
               <CalendarLoadingState />
             ) : error ? (
               <CalendarErrorState
@@ -573,7 +568,7 @@ return (
               <EmptyTechniciansState />
             ) : (
               <WeeklyPlanner
-                days={days}
+                days={displayedDays}
                 technicians={
                   visibleTechnicians
                 }
@@ -589,11 +584,20 @@ return (
                   customersById
                 }
                 machinesById={machinesById}
-                onEditAssignment={setAssignmentToEdit}
+                onEditAssignment={canManage ? setAssignmentToEdit : undefined}
+                onSchedule={canManage ? selectScheduleTarget : undefined}
               />
             )}
           </section>
 
+          {canManage && !loading && !error && <div id="calendar-backlog" className="scroll-mt-6">
+            <button aria-expanded={backlogOpen} onClick={()=>setBacklogOpen(v=>!v)} className="mt-4 flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white p-4 text-left font-semibold text-slate-900">
+              <span>Work not scheduled this week ({unscheduledJobs.length})</span><span>{backlogOpen ? "Hide" : "Show"}</span>
+            </button>
+            {backlogOpen && <UnscheduledJobsPanel jobs={unscheduledJobs} customersById={customersById} machinesById={machinesById}
+              targetLabel={scheduleTarget ? `${calendarData?.technicians.find(t=>t.id===scheduleTarget.userId)?.fullName ?? "Technician"} · ${scheduleTarget.date.toLocaleDateString("en-GB")}` : ""}
+              onClearTarget={()=>setScheduleTarget(null)} onSchedule={setJobToSchedule}/>}
+          </div>}
           <CalendarLegend />
         </div>
 
@@ -617,7 +621,8 @@ return (
                   )
                 : undefined
             }
-            initialDate={weekStart}
+            initialDate={scheduleTarget?.date ?? (dayFilter === "all" ? (days.find(d=>d.isToday)?.date ?? weekStart) : visibleStart)}
+            initialUserId={scheduleTarget?.userId ?? (selectedTechnicianId === "all" ? undefined : selectedTechnicianId)}
             saving={savingAssignment}
             onClose={() => {
               if (!savingAssignment) {
@@ -666,40 +671,51 @@ function UnscheduledJobsPanel({
   jobs,
   customersById,
   machinesById,
-  onSchedule,
+  onSchedule, targetLabel, onClearTarget,
 }: {
   jobs: CalendarJob[];
+  targetLabel: string;
+  onClearTarget: () => void;
   customersById: Map<string, CalendarCustomer>;
   machinesById: Map<string, CalendarMachine>;
   onSchedule: (job: CalendarJob) => void;
 }) {
+  const [query,setQuery]=useState("");
+  const [urgentOnly,setUrgentOnly]=useState(false);
+  const [limit,setLimit]=useState(12);
+  const filtered=jobs.filter(j=>(!urgentOnly||isUrgent(j.priority)) && matchesPlanner(query,j.jobNumber,j.faultReported,j.priority, j.customerId ? customersById.get(j.customerId)?.name : "",j.machineId ? machinesById.get(j.machineId)?.displayName : ""));
   return (
-    <section className="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+    <section className="mt-2 rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div className="flex flex-col gap-2 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-base font-bold text-slate-900">
-            Unscheduled jobs
+            Choose a job
           </h2>
 
           <p className="mt-1 text-sm text-slate-500">
-            Open work that has not yet been assigned to a technician.
+            Open jobs from the loaded calendar list without an assignment in this week. They may be booked on other dates.
           </p>
         </div>
 
         <span className="inline-flex w-fit rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700">
-          {jobs.length} waiting
+          {filtered.length} matching
         </span>
       </div>
 
-      {jobs.length === 0 ? (
+      <div className="flex flex-wrap items-center gap-3 border-b p-4">
+        {targetLabel && <span className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">Booking: {targetLabel} <button type="button" onClick={onClearTarget} className="ml-2 underline">Clear</button></span>}
+        <input aria-label="Search jobs" value={query} onChange={e=>{setQuery(e.target.value);setLimit(12);}} placeholder="Search customer, machine, job or fault…" className="min-w-48 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"/>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={urgentOnly} onChange={e=>{setUrgentOnly(e.target.checked);setLimit(12);}}/> High / urgent only</label>
+      </div>
+      {filtered.length === 0 ? (
         <div className="px-5 py-10 text-center">
           <p className="text-sm font-semibold text-slate-600">
-            All current jobs are scheduled.
+            No matching jobs in the loaded list.
           </p>
         </div>
       ) : (
         <div className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-3">
-          {jobs.map((job) => {
+          {filtered.slice(0,limit).map((job) => {
             const customer = job.customerId
               ? customersById.get(job.customerId)
               : undefined;
@@ -764,6 +780,7 @@ function UnscheduledJobsPanel({
           })}
         </div>
       )}
+      {filtered.length>limit && <button onClick={()=>setLimit(v=>v+12)} className="m-4 rounded-lg border px-4 py-2 text-sm font-semibold">Show more ({filtered.length-limit} remaining)</button>}
     </section>
   );
 }
@@ -774,6 +791,7 @@ function ScheduleJobModal({
   customer,
   machine,
   initialDate,
+  initialUserId,
   saving,
   onClose,
   onSubmit,
@@ -783,6 +801,7 @@ function ScheduleJobModal({
   customer: CalendarCustomer | undefined;
   machine: CalendarMachine | undefined;
   initialDate: Date;
+  initialUserId?: string;
   saving: boolean;
   onClose: () => void;
   onSubmit: (values: {
@@ -797,18 +816,11 @@ function ScheduleJobModal({
     const candidate = new Date(initialDate);
     candidate.setHours(8, 0, 0, 0);
 
-    if (candidate < new Date()) {
-      const today = new Date();
-      today.setMinutes(0, 0, 0);
-      today.setHours(Math.max(today.getHours() + 1, 8));
-      return today;
-    }
-
     return candidate;
   }, [initialDate]);
 
   const [userId, setUserId] = useState(
-    technicians[0]?.id ?? "",
+    technicians.find(t=>t.id===initialUserId)?.id ?? technicians[0]?.id ?? "",
   );
 
   const [startValue, setStartValue] = useState(
@@ -1393,19 +1405,19 @@ function CalendarSummary({
 }) {
   const summaryCards = [
     {
-      label: "Active technicians",
+      label: "Displayed technicians",
       value: String(technicianCount),
       detail: "Available in the planner",
     },
     {
-      label: "Scheduled jobs",
+      label: "Assignments",
       value: String(assignmentCount),
-      detail: "Assignments this week",
+      detail: "In selected view",
     },
     {
       label: "Scheduled hours",
       value: formatHours(scheduledHours),
-      detail: "Total assignment time",
+      detail: "Within selected dates",
     },
     {
       label: "Staff events",
@@ -1447,6 +1459,7 @@ function WeeklyPlanner({
   customersById,
   machinesById,
   onEditAssignment,
+  onSchedule,
 }: {
   days: CalendarDay[];
   technicians: CalendarTechnician[];
@@ -1461,10 +1474,11 @@ function WeeklyPlanner({
     string,
     CalendarMachine
   >;
-  onEditAssignment: (
-    assignment: CalendarJobAssignment,
-  ) => void;
+  onEditAssignment?: (assignment: CalendarJobAssignment) => void;
+  onSchedule?: (date: Date, userId: string) => void;
 }) {
+  const groupedAssignments = useMemo(()=>byTechnician(assignments),[assignments]);
+  const groupedEvents = useMemo(()=>byTechnician(staffEvents),[staffEvents]);
   const minimumWidth =
     190 + technicians.length * 285;
 
@@ -1513,7 +1527,7 @@ function WeeklyPlanner({
             {technicians.map(
               (technician) => {
                 const technicianAssignments =
-                  assignments
+                  (groupedAssignments.get(technician.id) ?? [])
                     .filter(
                       (assignment) =>
                         assignment.userId ===
@@ -1535,7 +1549,7 @@ function WeeklyPlanner({
                     );
 
                 const technicianEvents =
-                  staffEvents
+                  (groupedEvents.get(technician.id) ?? [])
                     .filter(
                       (staffEvent) =>
                         staffEvent.userId ===
@@ -1576,9 +1590,8 @@ function WeeklyPlanner({
                     machinesById={
                       machinesById
                     }
-                    onEditAssignment={
-                      onEditAssignment
-                    }
+                    onEditAssignment={onEditAssignment}
+                    onSchedule={onSchedule}
                   />
                 );
               },
@@ -1681,6 +1694,7 @@ function TechnicianDayCell({
   customersById,
   machinesById,
   onEditAssignment,
+  onSchedule,
 }: {
   day: Date;
   technician: CalendarTechnician;
@@ -1695,9 +1709,8 @@ function TechnicianDayCell({
     string,
     CalendarMachine
   >;
-  onEditAssignment: (
-    assignment: CalendarJobAssignment,
-  ) => void;
+  onEditAssignment?: (assignment: CalendarJobAssignment) => void;
+  onSchedule?: (date: Date, userId: string) => void;
 }) {
   const hasCalendarItems =
     assignments.length > 0 ||
@@ -1742,13 +1755,12 @@ function TechnicianDayCell({
               machine={machine}
               day={day}
               technician={technician}
-              onEdit={() =>
-                onEditAssignment(assignment)
-              }
+              onEdit={onEditAssignment ? ()=>onEditAssignment(assignment) : undefined}
             />
           );
         })}
 
+        {onSchedule && <button type="button" onClick={()=>onSchedule(day,technician.id)} className="w-full rounded-lg border border-dashed border-emerald-300 px-2 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50">+ Schedule job</button>}
         {!hasCalendarItems ? (
           <div className="flex min-h-32 items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 text-center">
             <div>
@@ -1757,7 +1769,7 @@ function TechnicianDayCell({
               </p>
 
               <p className="mt-1 text-xs text-slate-400">
-                No work scheduled
+                No work shown
               </p>
             </div>
           </div>
@@ -1782,7 +1794,7 @@ function JobAssignmentCard({
   machine: CalendarMachine | undefined;
   day: Date;
   technician: CalendarTechnician;
-  onEdit: () => void;
+  onEdit?: () => void;
 }) {
   const priority = normaliseValue(
     job?.priority ?? "normal",
@@ -1800,10 +1812,11 @@ function JobAssignmentCard({
     <button
       type="button"
       onClick={onEdit}
+      disabled={!onEdit}
       className={`block w-full rounded-xl border p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${getPriorityClasses(
         priority,
       )}`}
-      aria-label={`Edit ${job?.jobNumber ?? "scheduled job"}`}
+      aria-label={`${onEdit ? "Edit " : ""}${job?.jobNumber ?? "scheduled job"}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">

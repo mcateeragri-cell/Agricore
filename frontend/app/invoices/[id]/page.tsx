@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { useParams } from "next/navigation";
+import { scopedRegisterHref } from "@/lib/commercial/worklist";
 import RevolutPayButton from "@/Components/invoices/revolut-pay-button";
 import { useRegionalFormatters } from "@/lib/client/use-regional-formatters";
 
@@ -47,6 +48,7 @@ type SendAddressName =
 type InvoiceRow = {
   id: string;
   invoice_number: string;
+  commercial_type?: string | null;
   job_id: string | null;
   customer_id: string | null;
 
@@ -1226,7 +1228,7 @@ export default function InvoiceDetailPage() {
           <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
             <div>
               <Link
-                href="/invoices"
+                href={scopedRegisterHref("/invoices",invoice.commercial_type ?? "")}
                 className="text-sm font-semibold text-emerald-700 hover:text-emerald-900"
               >
                 ← Back to invoices
@@ -1246,12 +1248,10 @@ export default function InvoiceDetailPage() {
               <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-600">
                 <span>
                   Customer:{" "}
-                  <strong className="text-slate-900">
-                    {customerName ||
-                      "Not recorded"}
-                  </strong>
+                  {invoice.customer_id ? <Link className="font-semibold hover:underline" href={`/customers/${invoice.customer_id}`}>{customerName || "Customer record"}</Link> : <strong>{customerName || "Not recorded"}</strong>}
                 </span>
 
+                {job?.id && <Link href={`/jobs/${job.id}`} className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline">Job {job.job_number}</Link>}
                 <span>
                   Due:{" "}
                   <strong className="text-slate-900">
@@ -1273,21 +1273,7 @@ export default function InvoiceDetailPage() {
             </div>
 
             <div className="flex max-w-3xl flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={
-                  saving ||
-                  isLocked
-                }
-                onClick={() =>
-                  void saveInvoice()
-                }
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {saving
-                  ? "Saving…"
-                  : "Save"}
-              </button>
+
 
               <button
                 type="button"
@@ -1354,7 +1340,9 @@ export default function InvoiceDetailPage() {
             </div>
           </div>
 
-          <nav className="mt-6 flex gap-1 overflow-x-auto border-b border-slate-200">
+        </header>
+        <div className="ag-job-toolbar mt-4">
+          <nav aria-label="Invoice sections" className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
             <TabButton
               active={
                 activeTab === "invoice"
@@ -1388,7 +1376,8 @@ export default function InvoiceDetailPage() {
               }
             />
           </nav>
-        </header>
+          <button type="button" disabled={saving || isLocked || actionLoading!==""} onClick={()=>void saveInvoice()} className="rounded-lg bg-[#103d2e] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{saving?"Saving…":"Save invoice"}</button>
+        </div>
 
         {message ? (
           <div className="mt-5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
@@ -3055,6 +3044,7 @@ function TabButton({
     <button
       type="button"
       onClick={onClick}
+      aria-pressed={active}
       className={
         active
           ? "border-b-2 border-emerald-700 px-4 py-3 text-sm font-semibold text-emerald-800"

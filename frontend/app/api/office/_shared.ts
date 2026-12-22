@@ -5,12 +5,7 @@ import {
   getAuthenticatedUserContext,
 } from "@/lib/auth/require-permission";
 
-const OFFICE_ROLES = [
-  "company_admin",
-  "administrator",
-  "service_manager",
-  "office",
-] as const;
+import { officeRights, officeBranchIds } from "@/lib/service/office-review";
 
 export async function createOfficeSupabase() {
   const cookieStore = await cookies();
@@ -70,6 +65,7 @@ export async function getOfficeAuth() {
       role: "",
       permissions: [] as string[],
       canReview: false,
+      canDecide: false, canInvoice: false, branchIds: [] as string[], financeBranchIds: [] as string[], branchId: null as string|null, financeBranchId:null as string|null,
       error: "You must be signed in.",
     };
   }
@@ -78,23 +74,9 @@ export async function getOfficeAuth() {
     context.role,
   );
 
-  const canReview =
-    OFFICE_ROLES.includes(
-      role as
-        (typeof OFFICE_ROLES)[number],
-    ) ||
-    context.permissions.includes(
-      "jobs.review",
-    ) ||
-    context.permissions.includes(
-      "jobs.edit",
-    ) ||
-    context.permissions.includes(
-      "invoices.view",
-    ) ||
-    context.permissions.includes(
-      "invoices.manage",
-    );
+  const rights=officeRights(role,context.permissions,context.operationsScope);
+  const branchIds=officeBranchIds(context.activeBranchId,context.accessibleOperationalBranchIds);
+  const financeBranchIds=officeBranchIds(context.activeFinanceBranchId,context.accessibleFinanceBranchIds);
 
   return {
     supabase,
@@ -113,7 +95,7 @@ export async function getOfficeAuth() {
     role,
     permissions:
       context.permissions,
-    canReview,
+    ...rights, branchIds, financeBranchIds, branchId:context.activeBranchId, financeBranchId:context.activeFinanceBranchId,
     error: null,
   };
 }

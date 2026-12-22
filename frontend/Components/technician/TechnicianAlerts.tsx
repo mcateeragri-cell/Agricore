@@ -5,7 +5,7 @@ import type { TechnicianDashboardJob } from "@/types/technician";
 
 const STORAGE_KEY = "agricore-technician-known-assignments-v1";
 
-export default function TechnicianAlerts({ jobs }: { jobs: TechnicianDashboardJob[] }) {
+export default function TechnicianAlerts({ jobs, scope }: { jobs: TechnicianDashboardJob[]; scope?: string }) {
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">("unsupported");
   const [newIds, setNewIds] = useState<string[]>([]);
 
@@ -13,7 +13,11 @@ export default function TechnicianAlerts({ jobs }: { jobs: TechnicianDashboardJo
     if (!("Notification" in window)) return;
     setPermission(Notification.permission);
 
-    const previous = new Set<string>(JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "[]"));
+    if(!scope)return;
+    const key=STORAGE_KEY+":"+scope;
+    let saved:unknown=[];
+    try{saved=JSON.parse(window.localStorage.getItem(key)||"[]");}catch{/* Storage unavailable. */}
+    const previous = new Set<string>(Array.isArray(saved)?saved.filter((id):id is string=>typeof id==="string"):[]);
     const current = jobs.map((job) => job.assignmentId);
     const fresh = current.filter((id) => !previous.has(id));
     setNewIds(fresh);
@@ -21,17 +25,17 @@ export default function TechnicianAlerts({ jobs }: { jobs: TechnicianDashboardJo
     if (previous.size > 0 && fresh.length > 0 && Notification.permission === "granted") {
       const job = jobs.find((row) => row.assignmentId === fresh[0]);
       if (job) {
-        new Notification("New AgriCore job", {
+        try { new Notification("New AgriCore job", {
           body: `${job.jobNumber} · ${job.customer?.name ?? "Customer"}${job.machine?.displayName ? ` · ${job.machine.displayName}` : ""}`,
           icon: "/icons/icon-192.png",
-        });
+        }); }catch{/* Browser notification support varies. */}
       }
     }
 
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
-  }, [jobs]);
+    try{window.localStorage.setItem(key, JSON.stringify(current));}catch{/* Storage unavailable. */}
+  }, [jobs,scope]);
 
-  const urgent = useMemo(() => jobs.filter((job) => ["urgent", "emergency", "high"].includes(normalise(job.priority))), [jobs]);
+  const urgent = useMemo(() => jobs.filter((job) => !["completed","closed","invoiced","cancelled"].includes(normalise(job.status)) && !["completed","cancelled"].includes(normalise(job.assignmentStatus)) && ["urgent", "emergency", "high"].includes(normalise(job.priority))), [jobs]);
 
   if (jobs.length === 0) return null;
 

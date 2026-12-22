@@ -8,6 +8,7 @@ type PhotosCardProps = {
   photos: TechnicianJobPhoto[];
   uploading: boolean;
   readOnly?: boolean;
+  hideUpload?: boolean;
   onUpload: (files: FileList) => void;
   onOpenPhoto: (photo: TechnicianJobPhoto) => void;
   onDeletePhoto: (photo: TechnicianJobPhoto) => void;
@@ -17,6 +18,7 @@ export default function PhotosCard({
   photos,
   uploading,
   readOnly = false,
+  hideUpload = false,
   onUpload,
   onOpenPhoto,
   onDeletePhoto,
@@ -77,7 +79,7 @@ export default function PhotosCard({
         </div>
       )}
 
-      {!readOnly ? (
+      {!readOnly&&!hideUpload ? (
         <label className="mt-4 flex min-h-12 cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 dark:border-slate-700 dark:bg-slate-950/70 dark:text-white dark:hover:bg-slate-900">
           {uploading
             ? "Uploading photos…"
@@ -118,6 +120,7 @@ function PhotoTile({
         <div className="aspect-square overflow-hidden bg-slate-200 dark:bg-slate-800">
           <img
             src={photo.url}
+            loading="lazy"
             alt={photo.caption || "Job photo"}
             className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
           />

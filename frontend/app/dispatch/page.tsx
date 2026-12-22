@@ -1,1516 +1,275 @@
 "use client";
 
 import Link from "next/link";
-import {
-  DragEvent,
-  FormEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { CalendarDays, ChevronLeft, ChevronRight, Clock3, MapPin, RefreshCw, Search, Users, Wrench, X, AlertTriangle, Plus } from "lucide-react";
+import WorkspaceHeader from "@/Components/ui/WorkspaceHeader";
+import { useNavigationUser } from "@/Components/navigation/use-navigation-user";
+import { workspaceKey } from "@/lib/customer-machine-workspace";
+import { clippedHours, isUrgent, matchesPlanner, shiftDayKey } from "@/lib/service/planner";
+import { dateTimeLocal, isActiveBooking, isPlannedBooking, validBookingWindow, validDateKey, type BookingState, type BookingVersion } from "@/lib/service/dispatch";
 
-type Technician = {
-  user_id: string;
-  full_name: string;
-  job_title: string | null;
-  calendar_colour: string | null;
-  is_active: boolean;
-};
+type Technician={user_id:string;full_name:string;job_title:string|null;calendar_colour:string|null;eligibleBranchIds:string[]};
+type Customer={id:string;contact_name:string|null;business_name:string|null};
+type Machine={id:string;make:string|null;model:string|null;registration:string|null};
+type Job={id:string;branch_id?:string;job_number:string;status:string;priority:string;fault_reported:string|null;customers:Customer|Customer[]|null;machines:Machine|Machine[]|null};
+type Assignment={id:string;job_id:string;branch_id:string;user_id:string;scheduled_start:string;scheduled_end:string;assignment_status:string;notes:string|null;updated_at:string|null;jobs:Job|Job[]|null;last_location:{jobId:string;latitude:number;longitude:number;capturedAt:string;phase:"travel_start"|"arrival"}|null};
+type StaffEvent={id:string;user_id:string;starts_at:string;ends_at:string;title:string|null;event_type:string};
+type Data={date:string;rangeStart:string;rangeEnd:string;companyId:string;branchId:string|null;technicians:Technician[];jobs:Job[];assignments:Assignment[];events:StaffEvent[];bookingStates:Record<string,BookingState>;jobCount:number|null;assignmentCount:number|null;eventCount:number|null;canManage:boolean};
+type Scope={companyId:string;branchId:string|null};
+type Editor={jobId:string;label:string;branchId:string;userId:string;startDate:string;endDate:string;startTime:string;endTime:string;notes:string;original:Assignment|null};
+const surface="rounded-xl border border-[var(--border)] bg-[var(--surface)]";
+const control="min-h-10 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text-primary)]";
+const primary="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-[#103d2e] px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#18543f] disabled:opacity-50";
+const subtle=control+" inline-flex items-center justify-center gap-2 font-semibold hover:bg-[var(--surface-muted)] disabled:opacity-50";
+const rel=<T,>(r:T|T[]|null|undefined):T|null=>Array.isArray(r)?r[0]??null:r??null;
+function customer(job:Job|null){const c=rel(job?.customers);return c?.business_name||c?.contact_name||"Customer not recorded";}
+function machine(job:Job|null){const m=rel(job?.machines);return [m?.make,m?.model,m?.registration].filter(Boolean).join(" · ")||"Machine not recorded";}
+function localDay(date=new Date()){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,10);}
+function time(input:string){const d=new Date(input);return Number.isFinite(d.getTime())?d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}):"—";}
+function dayTime(input:string,selected:string){const d=new Date(input);return Number.isFinite(d.getTime())?(localDay(d)!==selected?d.toLocaleDateString("en-GB",{day:"numeric",month:"short"})+" ":"")+time(input):"—";}
+function label(s:string){return s.replace(/_/g," ").replace(/^./,v=>v.toUpperCase());}
+function overdue(a:Assignment,now:number){return isActiveBooking(a.assignment_status)&&Date.parse(a.scheduled_end)<now;}
+function age(input:string|null){if(!input||!Number.isFinite(Date.parse(input)))return "Time unknown";const m=Math.max(0,Math.floor((Date.now()-Date.parse(input))/60000));return m<1?"Just now":m<60?`${m}m ago`:m<1440?`${Math.floor(m/60)}h ago`:`${Math.floor(m/1440)}d ago`;}
+function version(a:Assignment):BookingVersion{return {userId:a.user_id,start:a.scheduled_start,end:a.scheduled_end,status:a.assignment_status,updatedAt:a.updated_at};}
 
-type Customer = {
-  id: string;
-  contact_name: string | null;
-  business_name: string | null;
-};
-
-type Machine = {
-  id: string;
-  make: string | null;
-  model: string | null;
-  registration: string | null;
-};
-
-type Job = {
-  id: string;
-  job_number: string;
-  status: string;
-  priority: string;
-  engineer_name: string | null;
-  fault_reported: string | null;
-  opened_date: string | null;
-  customers: Customer | Customer[] | null;
-  machines: Machine | Machine[] | null;
-};
-
-type Assignment = {
-  id: string;
-  job_id: string;
-  user_id: string;
-  scheduled_start: string;
-  scheduled_end: string;
-  assignment_status: AssignmentStatus;
-  notes: string | null;
-  updated_at: string | null;
-  jobs: Job | Job[] | null;
-  last_location: {
-    jobId: string;
-    latitude: number;
-    longitude: number;
-    capturedAt: string;
-    phase: "travel_start" | "arrival";
-  } | null;
-};
-
-type AssignmentStatus =
-  | "scheduled"
-  | "confirmed"
-  | "travelling"
-  | "in_progress"
-  | "completed"
-  | "cancelled";
-
-type DispatchResponse = {
-  date: string;
-  technicians: Technician[];
-  jobs: Job[];
-  assignments: Assignment[];
-};
-
-type ScheduleForm = {
-  jobId: string;
-  userId: string;
-  date: string;
-  startTime: string;
-  endTime: string;
-  notes: string;
-};
-
-const emptyForm: ScheduleForm = {
-  jobId: "",
-  userId: "",
-  date: getToday(),
-  startTime: "08:00",
-  endTime: "09:00",
-  notes: "",
-};
-
-const statusOptions: Array<{
-  value: "all" | AssignmentStatus;
-  label: string;
-}> = [
-  { value: "all", label: "All statuses" },
-  { value: "scheduled", label: "Scheduled" },
-  { value: "confirmed", label: "Confirmed" },
-  { value: "travelling", label: "Travelling" },
-  { value: "in_progress", label: "In progress" },
-  { value: "completed", label: "Completed" },
-  { value: "cancelled", label: "Cancelled" },
-];
-
-export default function DispatchPage() {
-  const [selectedDate, setSelectedDate] = useState(getToday());
-  const [data, setData] = useState<DispatchResponse | null>(null);
-  const [form, setForm] = useState<ScheduleForm>(emptyForm);
-  const [statusFilter, setStatusFilter] =
-    useState<"all" | AssignmentStatus>("all");
-  const [searchTerm, setSearchTerm] = useState("");
-
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [movingId, setMovingId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [draggedAssignmentId, setDraggedAssignmentId] =
-    useState<string | null>(null);
-  const [dropTargetUserId, setDropTargetUserId] =
-    useState<string | null>(null);
-
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
-
-  const loadDispatch = useCallback(
-    async (showLoader = true) => {
-      if (showLoader) {
-        setLoading(true);
-      }
-
-      try {
-        const response = await fetch(
-          `/api/dispatch?date=${selectedDate}`,
-          {
-            cache: "no-store",
-          },
-        );
-
-        const result = await response.json();
-
-        if (!response.ok) {
-          throw new Error(
-            getErrorMessage(
-              result,
-              "Unable to load dispatch.",
-            ),
-          );
-        }
-
-        setData(result as DispatchResponse);
-        setError("");
-      } catch (caughtError: unknown) {
-        setError(
-          caughtError instanceof Error
-            ? caughtError.message
-            : "Unable to load dispatch.",
-        );
-      } finally {
-        if (showLoader) {
-          setLoading(false);
-        }
-      }
-    },
-    [selectedDate],
-  );
-
-  useEffect(() => {
-    void loadDispatch();
-  }, [loadDispatch]);
-
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      void loadDispatch(false);
-    }, 10_000);
-
-    return () => {
-      window.clearInterval(interval);
-    };
-  }, [loadDispatch]);
-
-  const filteredAssignments = useMemo(() => {
-    const query = searchTerm.trim().toLowerCase();
-
-    return (data?.assignments ?? []).filter(
-      (assignment) => {
-        if (
-          statusFilter !== "all" &&
-          assignment.assignment_status !== statusFilter
-        ) {
-          return false;
-        }
-
-        if (!query) {
-          return true;
-        }
-
-        const job = getRelated(assignment.jobs);
-
-        const haystack = [
-          job?.job_number,
-          getCustomerName(job),
-          getMachineName(job),
-          job?.fault_reported,
-          assignment.notes,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-
-        return haystack.includes(query);
-      },
-    );
-  }, [
-    data?.assignments,
-    searchTerm,
-    statusFilter,
-  ]);
-
-  const assignmentsByTechnician = useMemo(() => {
-    const grouped = new Map<string, Assignment[]>();
-
-    for (const assignment of filteredAssignments) {
-      const current =
-        grouped.get(assignment.user_id) ?? [];
-
-      current.push(assignment);
-      grouped.set(assignment.user_id, current);
-    }
-
-    for (const assignments of grouped.values()) {
-      assignments.sort(
-        (first, second) =>
-          new Date(first.scheduled_start).getTime() -
-          new Date(second.scheduled_start).getTime(),
-      );
-    }
-
+export default function DispatchPage(){
+  const {userState,loading,switchingCompany,switchingBranch}=useNavigationUser();
+  if(loading||switchingCompany||switchingBranch)return <p className="p-6 text-sm">Loading dispatch…</p>;
+  if(!userState.activeCompany)return <p className="p-6 text-sm">Select a company to open Dispatch.</p>;
+  return <DispatchWorkspace key={workspaceKey(userState)} scope={{companyId:userState.activeCompany.id,branchId:userState.activeBranchId}}/>;
+}
+function DispatchWorkspace({scope}:{scope:Scope}){
+  const [date,setDate]=useState(localDay);
+  const [loaded,setLoaded]=useState<Data|null>(null);
+  const [busy,setBusy]=useState(true);
+  const [loadError,setLoadError]=useState("");
+  const [notice,setNotice]=useState("");
+  const [view,setView]=useState<"day"|"queue">("day");
+  const [search,setSearch]=useState("");
+  const [queueFilter,setQueueFilter]=useState<"unallocated"|"booked"|"unknown"|"all">("unallocated");
+  const [status,setStatus]=useState("all");
+  const [techFilter,setTechFilter]=useState("all");
+  const [urgent,setUrgent]=useState(false);
+  const [target,setTarget]=useState("");
+  const [page,setPage]=useState(1);
+  const [editor,setEditor]=useState<Editor|null>(null);
+  const [saving,setSaving]=useState(false);
+  const [editError,setEditError]=useState("");
+  const [blocked,setBlocked]=useState(false);
+  const [dragged,setDragged]=useState<string|null>(null);
+  const [lastRefresh,setLastRefresh]=useState<number|null>(null);
+  const saveLock=useRef(false);
+  const sequence=useRef(0), active=useRef(date), inflight=useRef<AbortController|null>(null);
+  active.current=date;
+  const data=loaded?.date===date?loaded:null;
+  const load=useCallback(async(background=false)=>{
+    if(active.current!==date)return;
+    if(background&&inflight.current)return;
+    inflight.current?.abort();
+    const controller=new AbortController();inflight.current=controller;
+    const id=++sequence.current;
+    if(!background)setBusy(true);
+    const current=()=>sequence.current===id&&active.current===date&&!controller.signal.aborted;
+    try{
+      const start=dateTimeLocal(date,"00:00"),end=dateTimeLocal(shiftDayKey(date,1),"00:00");
+      if(!start||!end)throw new Error("Unable to determine local day boundaries.");
+      const params=new URLSearchParams({date,start,end});
+      const result=await fetch(`/api/dispatch?${params.toString()}`,{cache:"no-store",signal:controller.signal});
+      const body=await result.json();
+      if(!result.ok)throw new Error(body.error||"Unable to load dispatch.");
+      if(body.date!==date||body.companyId!==scope.companyId||body.branchId!==scope.branchId||!Array.isArray(body.assignments)||!Array.isArray(body.events)||!Array.isArray(body.jobs)||!Array.isArray(body.technicians))throw new Error("The workspace changed or the planner response was incomplete. Refresh.");
+      if(current()){setLoaded(body);setLastRefresh(Date.now());setLoadError("");}
+    }catch(e){if(current())setLoadError(e instanceof Error?e.message:"Unable to load dispatch.");}
+    finally{if(current()){setBusy(false);inflight.current=null;}}
+  },[date,scope.companyId,scope.branchId]);
+  useEffect(()=>{void load();return()=>{sequence.current++;inflight.current?.abort();inflight.current=null;};},[load]);
+  // Refresh only the current day, while visible, and never interrupt a booking editor.
+  useEffect(()=>{
+    if(editor||saving||date!==localDay())return;
+    const tick=()=>{if(document.visibilityState==="visible")void load(true);};
+    const interval=window.setInterval(tick,30_000);
+    document.addEventListener("visibilitychange",tick);
+    return()=>{window.clearInterval(interval);document.removeEventListener("visibilitychange",tick);};
+  },[load,date,editor,saving]);
+  function changeDate(next:string){if(!validDateKey(next)||saving||editor)return;setDate(next);setNotice("");setLoadError("");setTarget("");setDragged(null);}
+  function switchView(next:"day"|"queue"){setView(next);setSearch("");setUrgent(false);setPage(1);if(next==="day")setTarget("");}
+  const rows=data?.assignments??[];
+  const jobs=data?.jobs??[];
+  const activeRows=rows.filter(a=>isActiveBooking(a.assignment_status));
+  const states=data?.bookingStates??{};
+  const pending=jobs.filter(j=>states[j.id]==="unallocated");
+  const byTech=useMemo(()=>{
+    const grouped=new Map<string,Assignment[]>();
+    for(const a of data?.assignments??[]){const list=grouped.get(a.user_id)??[];list.push(a);grouped.set(a.user_id,list);}
     return grouped;
-  }, [filteredAssignments]);
-
-  const summary = useMemo(() => {
-    const assignments = data?.assignments ?? [];
-
-    return {
-      total: assignments.length,
-      scheduled: assignments.filter(
-        (assignment) =>
-          assignment.assignment_status === "scheduled" ||
-          assignment.assignment_status === "confirmed",
-      ).length,
-      active: assignments.filter(
-        (assignment) =>
-          assignment.assignment_status === "travelling" ||
-          assignment.assignment_status === "in_progress",
-      ).length,
-      travelling: assignments.filter(
-        (assignment) =>
-          assignment.assignment_status === "travelling",
-      ).length,
-      working: assignments.filter(
-        (assignment) =>
-          assignment.assignment_status === "in_progress",
-      ).length,
-      completed: assignments.filter(
-        (assignment) =>
-          assignment.assignment_status === "completed",
-      ).length,
-      overdue: assignments.filter(isAssignmentOverdue).length,
-    };
-  }, [data?.assignments]);
-
-  async function handleSchedule(
-    event: FormEvent<HTMLFormElement>,
-  ) {
-    event.preventDefault();
-
-    setSaving(true);
-    setError("");
-    setSuccess("");
-
-    try {
-      if (!form.jobId) {
-        throw new Error("Select a job.");
-      }
-
-      if (!form.userId) {
-        throw new Error("Select a technician.");
-      }
-
-      const scheduledStart = combineDateTime(
-        form.date,
-        form.startTime,
-      );
-
-      const scheduledEnd = combineDateTime(
-        form.date,
-        form.endTime,
-      );
-
-      if (!scheduledStart || !scheduledEnd) {
-        throw new Error(
-          "Enter valid start and finish times.",
-        );
-      }
-
-      const response = await fetch("/api/dispatch", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          jobId: form.jobId,
-          userId: form.userId,
-          scheduledStart,
-          scheduledEnd,
-          notes: form.notes,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          getErrorMessage(
-            result,
-            "Unable to schedule job.",
-          ),
-        );
-      }
-
-      setSuccess(
-        result.message ??
-          "Job scheduled successfully.",
-      );
-
-      setSelectedDate(form.date);
-      setForm({
-        ...emptyForm,
-        date: form.date,
-      });
-
-      await loadDispatch(false);
-    } catch (caughtError: unknown) {
-      setError(
-        caughtError instanceof Error
-          ? caughtError.message
-          : "Unable to schedule job.",
-      );
-    } finally {
-      setSaving(false);
+  },[data]);
+  const staffByTech=useMemo(()=>{
+    const grouped=new Map<string,StaffEvent[]>();
+    for(const event of data?.events??[]){const list=grouped.get(event.user_id)??[];list.push(event);grouped.set(event.user_id,list);}
+    return grouped;
+  },[data]);
+  const now=lastRefresh??Date.now();
+  const queue=jobs.filter(j=>(queueFilter==="all"||(states[j.id]??"unknown")===queueFilter)&&(!urgent||isUrgent(j.priority??""))&&matchesPlanner(search,j.job_number,j.fault_reported,customer(j),machine(j),j.priority,j.status)&&(!target||data?.technicians.find(t=>t.user_id===target)?.eligibleBranchIds.includes(j.branch_id??""))).sort((a,b)=>Number(isUrgent(b.priority??""))-Number(isUrgent(a.priority??"")));
+  const list=queue.slice((page-1)*20,page*20);
+  useEffect(()=>{setPage(old=>Math.min(old,Math.max(1,Math.ceil(queue.length/20))));},[queue.length]);
+  const fresh=!!data&&!loadError&&!busy;
+  const writable=fresh&&data.canManage&&!saving;
+  function begin(job:Job,userId=target){
+    if(!writable||states[job.id]!=="unallocated"||!job.branch_id)return;
+    setEditError("");setBlocked(false);
+    setEditor({jobId:job.id,label:`${job.job_number} · ${customer(job)}`,branchId:job.branch_id,userId,startDate:date,endDate:date,startTime:"08:00",endTime:"09:00",notes:"",original:null});
+  }
+  function edit(a:Assignment,receiver=a.user_id){
+    if(!writable||!isPlannedBooking(a.assignment_status))return;
+    const s=new Date(a.scheduled_start),e=new Date(a.scheduled_end);if(!Number.isFinite(s.getTime())||!Number.isFinite(e.getTime()))return;
+    setEditError("");setBlocked(false);
+    setEditor({jobId:a.job_id,label:`${rel(a.jobs)?.job_number??"Booking"} · ${customer(rel(a.jobs))}`,branchId:a.branch_id,userId:receiver,startDate:localDay(s),endDate:localDay(e),startTime:time(a.scheduled_start),endTime:time(a.scheduled_end),notes:a.notes??"",original:a});
+  }
+  function close(){if(!saving){setEditor(null);setBlocked(false);setEditError("");}}
+  async function save(cancel=false){
+    if(!editor||!writable||blocked||saveLock.current)return;
+    let start=dateTimeLocal(editor.startDate,editor.startTime),end=dateTimeLocal(editor.endDate,editor.endTime);
+    // An unchanged timestamp preserves original seconds/offset, including an ambiguous autumn DST hour.
+    if(editor.original){
+      const original=editor.original;
+      if(editor.startDate===localDay(new Date(original.scheduled_start))&&editor.startTime===time(original.scheduled_start))start=original.scheduled_start;
+      if(editor.endDate===localDay(new Date(original.scheduled_end))&&editor.endTime===time(original.scheduled_end))end=original.scheduled_end;
     }
+    if(!cancel&&(!editor.userId||!start||!end||!validBookingWindow(start,end))){setEditError("Choose a compatible engineer and a valid start and finish (maximum seven days).");return;}
+    saveLock.current=true;setSaving(true);setEditError("");setNotice("");
+    try{
+      const response=await fetch("/api/dispatch",{method:editor.original?"PATCH":"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({scope,jobId:editor.jobId,userId:editor.userId,scheduledStart:start,scheduledEnd:end,notes:editor.notes,assignmentId:editor.original?.id,expected:editor.original?version(editor.original):undefined,action:cancel?"cancel":"edit"})});
+      const result=await response.json();
+      if(!response.ok){if(result.code==="schedule_clash"||response.status===400){setEditError(result.error||"Review the booking details.");return;}throw new Error(result.error||"Unable to save booking.");}
+      setEditor(null);setNotice(result.message||"Booking saved.");setTarget("");setView("day");
+      const next=cancel?date:editor.startDate;
+      if(next!==date)setDate(next);else await load();
+    }catch(e){setBlocked(true);setLoadError("A booking change could not be verified. Refresh to review the current schedule.");setEditError((e instanceof Error?e.message:"Save could not be verified.")+" Close and refresh the board before retrying.");}
+    finally{saveLock.current=false;setSaving(false);}
   }
-
-  async function moveAssignment(
-    assignment: Assignment,
-    technicianId: string,
-  ) {
-    if (assignment.user_id === technicianId) {
-      return;
-    }
-
-    setMovingId(assignment.id);
-    setError("");
-    setSuccess("");
-
-    try {
-      const response = await fetch("/api/dispatch", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          jobId: assignment.job_id,
-          userId: technicianId,
-          scheduledStart: assignment.scheduled_start,
-          scheduledEnd: assignment.scheduled_end,
-          notes: assignment.notes ?? "",
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          getErrorMessage(
-            result,
-            "Unable to move assignment.",
-          ),
-        );
-      }
-
-      const technician = data?.technicians.find(
-        (item) => item.user_id === technicianId,
-      );
-
-      setSuccess(
-        `Job moved to ${
-          technician?.full_name ?? "technician"
-        }.`,
-      );
-
-      await loadDispatch(false);
-    } catch (caughtError: unknown) {
-      setError(
-        caughtError instanceof Error
-          ? caughtError.message
-          : "Unable to move assignment.",
-      );
-    } finally {
-      setMovingId(null);
-    }
-  }
-
-  async function removeAssignment(
-    assignmentId: string,
-  ) {
-    const confirmed = window.confirm(
-      "Remove this job from the technician’s schedule?",
-    );
-
-    if (!confirmed) {
-      return;
-    }
-
-    setDeletingId(assignmentId);
-    setError("");
-    setSuccess("");
-
-    try {
-      const response = await fetch(
-        `/api/dispatch?assignmentId=${assignmentId}`,
-        {
-          method: "DELETE",
-        },
-      );
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          getErrorMessage(
-            result,
-            "Unable to remove assignment.",
-          ),
-        );
-      }
-
-      setSuccess(
-        result.message ?? "Assignment removed.",
-      );
-
-      await loadDispatch(false);
-    } catch (caughtError: unknown) {
-      setError(
-        caughtError instanceof Error
-          ? caughtError.message
-          : "Unable to remove assignment.",
-      );
-    } finally {
-      setDeletingId(null);
-    }
-  }
-
-  function editAssignment(assignment: Assignment) {
-    const job = getRelated(assignment.jobs);
-
-    setForm({
-      jobId: assignment.job_id,
-      userId: assignment.user_id,
-      date: toDateInput(
-        assignment.scheduled_start,
-      ),
-      startTime: toTimeInput(
-        assignment.scheduled_start,
-      ),
-      endTime: toTimeInput(
-        assignment.scheduled_end,
-      ),
-      notes: assignment.notes ?? "",
-    });
-
-    setSuccess(
-      `Editing ${
-        job?.job_number ?? "assignment"
-      }. Save to update it.`,
-    );
-
-    window.scrollTo({
-      top: 0,
-      behavior: "smooth",
-    });
-  }
-
-  function handleDragStart(
-    event: DragEvent<HTMLDivElement>,
-    assignmentId: string,
-  ) {
-    setDraggedAssignmentId(assignmentId);
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData(
-      "text/plain",
-      assignmentId,
-    );
-  }
-
-  function handleDragEnd() {
-    setDraggedAssignmentId(null);
-    setDropTargetUserId(null);
-  }
-
-  function handleDragOver(
-    event: DragEvent<HTMLElement>,
-    technicianId: string,
-  ) {
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    setDropTargetUserId(technicianId);
-  }
-
-  function handleDrop(
-    event: DragEvent<HTMLElement>,
-    technicianId: string,
-  ) {
-    event.preventDefault();
-
-    const assignmentId =
-      event.dataTransfer.getData("text/plain") ||
-      draggedAssignmentId;
-
-    const assignment = data?.assignments.find(
-      (item) => item.id === assignmentId,
-    );
-
-    setDropTargetUserId(null);
-    setDraggedAssignmentId(null);
-
-    if (assignment) {
-      void moveAssignment(
-        assignment,
-        technicianId,
-      );
-    }
-  }
-
-  function changeDate(days: number) {
-    setSelectedDate((current) =>
-      addDaysToDateInput(current, days),
-    );
-  }
-
-  return (
-    <main className="min-h-screen bg-slate-100 px-4 py-5 lg:px-7">
-      <div className="mx-auto max-w-[1800px]">
-        <header className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-700">
-              Operations
-            </p>
-
-            <h1 className="mt-1 text-3xl font-bold text-slate-950">
-              Live Dispatch Board
-            </h1>
-
-            <p className="mt-1 text-sm text-slate-500">
-              Drag jobs between technicians, edit times
-              and monitor today’s workload.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap gap-3">
-            <Link
-              href="/jobs"
-              className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 shadow-sm"
-            >
-              View Jobs
-            </Link>
-
-            <Link
-              href="/technician"
-              className="rounded-xl bg-[#103d2e] px-4 py-2.5 text-sm font-bold text-white shadow-sm"
-            >
-              Technician View
-            </Link>
-          </div>
-        </header>
-
-        {error ? (
-          <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700">
-            {error}
-          </div>
-        ) : null}
-
-        {success ? (
-          <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-semibold text-emerald-700">
-            {success}
-          </div>
-        ) : null}
-
-        <section className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-          <SummaryCard label="Jobs today" value={summary.total} description="Total assigned" />
-          <SummaryCard label="Travelling" value={summary.travelling} description="En route now" tone="blue" />
-          <SummaryCard label="Working" value={summary.working} description="On active jobs" tone="emerald" />
-          <SummaryCard label="Completed" value={summary.completed} description="Finished today" tone="slate" />
-          <SummaryCard label="Overdue" value={summary.overdue} description="Past scheduled finish" tone="red" />
-        </section>
-
-        <LiveStatusStrip
-          technicians={data?.technicians ?? []}
-          assignments={data?.assignments ?? []}
-        />
-
-        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <h2 className="text-xl font-bold text-slate-950">
-                Schedule or edit a job
-              </h2>
-              <p className="mt-1 text-sm text-slate-500">
-                Selecting an already assigned job updates
-                its technician and time.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() =>
-                setForm({
-                  ...emptyForm,
-                  date: selectedDate,
-                })
-              }
-              className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-bold text-slate-700"
-            >
-              Clear form
-            </button>
-          </div>
-
-          <form
-            onSubmit={handleSchedule}
-            className="mt-5 grid gap-4 xl:grid-cols-12"
-          >
-            <div className="xl:col-span-5">
-              <label className="mb-2 block text-sm font-bold text-slate-700">
-                Job
-              </label>
-
-              <select
-                value={form.jobId}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    jobId: event.target.value,
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3"
-              >
-                <option value="">
-                  Select a job
-                </option>
-
-                {(data?.jobs ?? []).map((job) => (
-                  <option
-                    key={job.id}
-                    value={job.id}
-                  >
-                    {job.job_number} —{" "}
-                    {getCustomerName(job)} —{" "}
-                    {job.fault_reported ??
-                      "No fault recorded"}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="xl:col-span-3">
-              <label className="mb-2 block text-sm font-bold text-slate-700">
-                Technician
-              </label>
-
-              <select
-                value={form.userId}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    userId: event.target.value,
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3"
-              >
-                <option value="">
-                  Select technician
-                </option>
-
-                {(data?.technicians ?? []).map(
-                  (technician) => (
-                    <option
-                      key={technician.user_id}
-                      value={technician.user_id}
-                    >
-                      {technician.full_name}
-                    </option>
-                  ),
-                )}
-              </select>
-            </div>
-
-            <div className="xl:col-span-2">
-              <label className="mb-2 block text-sm font-bold text-slate-700">
-                Date
-              </label>
-
-              <input
-                type="date"
-                value={form.date}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    date: event.target.value,
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-300 px-4 py-3"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 xl:col-span-2">
-              <div>
-                <label className="mb-2 block text-sm font-bold text-slate-700">
-                  Start
-                </label>
-
-                <input
-                  type="time"
-                  value={form.startTime}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      startTime: event.target.value,
-                    }))
-                  }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-3"
-                />
-              </div>
-
-              <div>
-                <label className="mb-2 block text-sm font-bold text-slate-700">
-                  Finish
-                </label>
-
-                <input
-                  type="time"
-                  value={form.endTime}
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      endTime: event.target.value,
-                    }))
-                  }
-                  className="w-full rounded-xl border border-slate-300 px-3 py-3"
-                />
-              </div>
-            </div>
-
-            <div className="xl:col-span-10">
-              <label className="mb-2 block text-sm font-bold text-slate-700">
-                Scheduling notes
-              </label>
-
-              <input
-                value={form.notes}
-                onChange={(event) =>
-                  setForm((current) => ({
-                    ...current,
-                    notes: event.target.value,
-                  }))
-                }
-                placeholder="Access instructions, parts to bring or customer availability..."
-                className="w-full rounded-xl border border-slate-300 px-4 py-3"
-              />
-            </div>
-
-            <div className="flex items-end xl:col-span-2">
-              <button
-                type="submit"
-                disabled={saving}
-                className="w-full rounded-xl bg-[#103d2e] px-6 py-3 text-sm font-bold text-white disabled:opacity-50"
-              >
-                {saving
-                  ? "Saving..."
-                  : "Save schedule"}
-              </button>
-            </div>
-          </form>
-        </section>
-
-        <section className="mt-6">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => changeDate(-1)}
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold text-slate-700"
-                >
-                  Previous
-                </button>
-
-                <input
-                  type="date"
-                  value={selectedDate}
-                  onChange={(event) =>
-                    setSelectedDate(event.target.value)
-                  }
-                  className="rounded-lg border border-slate-300 bg-white px-4 py-2"
-                />
-
-                <button
-                  type="button"
-                  onClick={() => changeDate(1)}
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold text-slate-700"
-                >
-                  Next
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSelectedDate(getToday())}
-                  className="rounded-lg bg-slate-100 px-3 py-2 text-sm font-bold text-slate-700"
-                >
-                  Today
-                </button>
-              </div>
-
-              <div className="flex flex-col gap-3 sm:flex-row">
-                <input
-                  type="search"
-                  value={searchTerm}
-                  onChange={(event) =>
-                    setSearchTerm(event.target.value)
-                  }
-                  placeholder="Search job, customer or machine"
-                  className="min-w-72 rounded-lg border border-slate-300 px-4 py-2"
-                />
-
-                <select
-                  value={statusFilter}
-                  onChange={(event) =>
-                    setStatusFilter(
-                      event.target.value as
-                        | "all"
-                        | AssignmentStatus,
-                    )
-                  }
-                  className="rounded-lg border border-slate-300 bg-white px-4 py-2"
-                >
-                  {statusOptions.map((option) => (
-                    <option
-                      key={option.value}
-                      value={option.value}
-                    >
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() => void loadDispatch(false)}
-                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold text-slate-700"
-                >
-                  Refresh
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {loading ? (
-            <div className="mt-5 rounded-2xl border border-slate-200 bg-white p-12 text-center text-slate-500">
-              Loading dispatch board…
-            </div>
-          ) : (
-            <div className="mt-5 overflow-x-auto pb-4">
-              <div
-                className="grid min-w-max gap-4"
-                style={{
-                  gridTemplateColumns: `repeat(${
-                    data?.technicians.length || 1
-                  }, minmax(320px, 1fr))`,
-                }}
-              >
-                {(data?.technicians ?? []).map(
-                  (technician) => {
-                    const assignments =
-                      assignmentsByTechnician.get(
-                        technician.user_id,
-                      ) ?? [];
-
-                    const isDropTarget =
-                      dropTargetUserId ===
-                      technician.user_id;
-
-                    return (
-                      <article
-                        key={technician.user_id}
-                        onDragOver={(event) =>
-                          handleDragOver(
-                            event,
-                            technician.user_id,
-                          )
-                        }
-                        onDrop={(event) =>
-                          handleDrop(
-                            event,
-                            technician.user_id,
-                          )
-                        }
-                        onDragLeave={() =>
-                          setDropTargetUserId(null)
-                        }
-                        className={`min-h-[520px] overflow-hidden rounded-2xl border bg-white shadow-sm transition ${
-                          isDropTarget
-                            ? "border-emerald-500 ring-2 ring-emerald-200"
-                            : "border-slate-200"
-                        }`}
-                      >
-                        <header className="border-b border-slate-200 px-5 py-4">
-                          <div className="flex items-center justify-between gap-4">
-                            <div className="flex items-center gap-3">
-                              <span
-                                className="h-3 w-3 rounded-full"
-                                style={{
-                                  backgroundColor:
-                                    technician.calendar_colour ??
-                                    "#103d2e",
-                                }}
-                              />
-
-                              <div>
-                                <h3 className="font-bold text-slate-950">
-                                  {technician.full_name}
-                                </h3>
-
-                                <p className="text-sm text-slate-500">
-                                  {technician.job_title ??
-                                    "Technician"}
-                                </p>
-                              </div>
-                            </div>
-
-                            <TechnicianLiveBadge assignments={assignments} />
-                          </div>
-                        </header>
-
-                        <div className="space-y-3 p-4">
-                          {assignments.length === 0 ? (
-                            <div className="rounded-xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500">
-                              Drop a job here or use the
-                              scheduling form.
-                            </div>
-                          ) : (
-                            assignments.map(
-                              (assignment) => (
-                                <DispatchCard
-                                  key={assignment.id}
-                                  assignment={assignment}
-                                  moving={
-                                    movingId ===
-                                    assignment.id
-                                  }
-                                  deleting={
-                                    deletingId ===
-                                    assignment.id
-                                  }
-                                  dragging={
-                                    draggedAssignmentId ===
-                                    assignment.id
-                                  }
-                                  onDragStart={
-                                    handleDragStart
-                                  }
-                                  onDragEnd={handleDragEnd}
-                                  onEdit={editAssignment}
-                                  onRemove={
-                                    removeAssignment
-                                  }
-                                />
-                              ),
-                            )
-                          )}
-                        </div>
-                      </article>
-                    );
-                  },
-                )}
-              </div>
-            </div>
-          )}
-        </section>
-      </div>
-    </main>
-  );
-}
-
-function LiveStatusStrip({
-  technicians,
-  assignments,
-}: {
-  technicians: Technician[];
-  assignments: Assignment[];
-}) {
-  return (
-    <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-700">Live field status</p>
-          <h2 className="mt-1 text-xl font-bold text-slate-950">Technicians now</h2>
-        </div>
-        <span className="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
-          Auto-refresh 10s
-        </span>
-      </div>
-
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {technicians.map((technician) => {
-          const technicianAssignments = assignments.filter(
-            (assignment) => assignment.user_id === technician.user_id,
-          );
-          const live = getLiveAssignment(technicianAssignments);
-          const job = live ? getRelated(live.jobs) : null;
-          const status = live?.assignment_status ?? "available";
-
-          return (
-            <article key={technician.user_id} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="truncate font-bold text-slate-950">{technician.full_name}</p>
-                  <p className="truncate text-xs text-slate-500">{technician.job_title ?? "Technician"}</p>
-                </div>
-                <LiveStatusBadge status={status} />
-              </div>
-              <p className="mt-3 truncate text-sm font-semibold text-slate-700">
-                {job ? `${job.job_number} · ${getCustomerName(job)}` : "No active job"}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                {live ? `Updated ${formatRelativeTime(live.updated_at)}` : "Available for assignment"}
-              </p>
-              {live?.last_location ? (
-                <a
-                  href={`https://maps.google.com/?q=${live.last_location.latitude},${live.last_location.longitude}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2 inline-flex text-xs font-bold text-emerald-700 hover:underline"
-                >
-                  View last GPS · {formatRelativeTime(live.last_location.capturedAt)}
-                </a>
-              ) : null}
-            </article>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-function TechnicianLiveBadge({ assignments }: { assignments: Assignment[] }) {
-  const live = getLiveAssignment(assignments);
-  return <LiveStatusBadge status={live?.assignment_status ?? "available"} />;
-}
-
-function LiveStatusBadge({ status }: { status: string }) {
-  const normalised = status.toLowerCase();
-  const styles: Record<string, string> = {
-    travelling: "bg-blue-100 text-blue-700",
-    in_progress: "bg-emerald-100 text-emerald-700",
-    completed: "bg-slate-200 text-slate-700",
-    confirmed: "bg-amber-100 text-amber-700",
-    scheduled: "bg-amber-100 text-amber-700",
-    available: "bg-white text-slate-600 border border-slate-200",
+  const displayedTechs=(data?.technicians??[]).filter(t=>techFilter==="all"||t.user_id===techFilter);
+  const hiddenRows=rows.filter(a=>!data?.technicians.some(t=>t.user_id===a.user_id));
+  const matches=(a:Assignment)=>{
+    const j=rel(a.jobs);
+    return (status==="all"?a.assignment_status!=="cancelled":status===a.assignment_status)&&(!urgent||isUrgent(j?.priority??""))&&matchesPlanner(search,j?.job_number,customer(j),machine(j),j?.fault_reported,a.notes,a.assignment_status);
   };
-  const labels: Record<string, string> = {
-    travelling: "Travelling",
-    in_progress: "Working",
-    completed: "Completed",
-    confirmed: "Confirmed",
-    scheduled: "Scheduled",
-    available: "Available",
-  };
-  return (
-    <span className={`rounded-full px-3 py-1 text-xs font-bold ${styles[normalised] ?? styles.available}`}>
-      {labels[normalised] ?? "Available"}
-    </span>
-  );
-}
-
-function getLiveAssignment(assignments: Assignment[]) {
-  return assignments.find((assignment) =>
-    ["travelling", "in_progress"].includes(assignment.assignment_status),
-  ) ?? assignments.find((assignment) =>
-    ["confirmed", "scheduled"].includes(assignment.assignment_status),
-  ) ?? null;
-}
-
-function isAssignmentOverdue(assignment: Assignment) {
-  if (["completed", "cancelled"].includes(assignment.assignment_status)) return false;
-  const end = new Date(assignment.scheduled_end).getTime();
-  return Number.isFinite(end) && end < Date.now();
-}
-
-function formatRelativeTime(value: string | null) {
-  if (!value) return "just now";
-  const time = new Date(value).getTime();
-  if (!Number.isFinite(time)) return "just now";
-  const minutes = Math.max(0, Math.round((Date.now() - time) / 60000));
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
-}
-
-function SummaryCard({
-  label,
-  value,
-  description,
-  tone = "slate",
-}: {
-  label: string;
-  value: number;
-  description: string;
-  tone?: "slate" | "blue" | "emerald" | "red";
-}) {
-  const toneClass = {
-    slate: "border-slate-200 bg-white",
-    blue: "border-blue-200 bg-blue-50",
-    emerald: "border-emerald-200 bg-emerald-50",
-    red: "border-red-200 bg-red-50",
-  }[tone];
-
-  return (
-    <article className={`rounded-2xl border p-5 shadow-sm ${toneClass}`}>
-      <p className="text-sm font-semibold text-slate-500">
-        {label}
-      </p>
-      <p className="mt-2 text-3xl font-bold text-slate-950">
-        {value}
-      </p>
-      <p className="mt-1 text-xs text-slate-500">
-        {description}
-      </p>
-    </article>
-  );
-}
-
-function DispatchCard({
-  assignment,
-  moving,
-  deleting,
-  dragging,
-  onDragStart,
-  onDragEnd,
-  onEdit,
-  onRemove,
-}: {
-  assignment: Assignment;
-  moving: boolean;
-  deleting: boolean;
-  dragging: boolean;
-  onDragStart: (
-    event: DragEvent<HTMLDivElement>,
-    assignmentId: string,
-  ) => void;
-  onDragEnd: () => void;
-  onEdit: (assignment: Assignment) => void;
-  onRemove: (assignmentId: string) => void;
-}) {
-  const job = getRelated(assignment.jobs);
-
-  return (
-    <div
-      draggable
-      onDragStart={(event) =>
-        onDragStart(event, assignment.id)
-      }
-      onDragEnd={onDragEnd}
-      className={`cursor-grab rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition active:cursor-grabbing ${
-        dragging ? "opacity-50" : ""
-      }`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-bold text-[#103d2e]">
-            {formatTime(assignment.scheduled_start)}
-            {" – "}
-            {formatTime(assignment.scheduled_end)}
-          </p>
-
-          <Link
-            href={`/jobs/${assignment.job_id}`}
-            className="mt-1 block text-lg font-bold text-slate-950 hover:underline"
-          >
-            {job?.job_number ?? "Job"}
-          </Link>
-        </div>
-
-        <StatusBadge
-          status={assignment.assignment_status}
-        />
+  function pickForEngineer(t:Technician){setTarget(t.user_id);setView("queue");setQueueFilter("unallocated");setSearch("");setUrgent(false);setPage(1);}
+  const countLimit=(total:number|null|undefined,shown:number)=>total===null||total===undefined?"total unknown":total>shown?`${shown} of ${total} loaded`:"";
+  return <main className="mx-auto max-w-[1680px] space-y-4 p-3 sm:p-5 lg:p-7">
+    <WorkspaceHeader title="Dispatch" description="Allocate jobs, manage bookings and follow engineer progress." actions={<>
+      <Link href="/calendar" className={subtle}><CalendarDays size={16}/>Calendar</Link><Link href="/workshop" className={subtle}><Wrench size={16}/>Workshop</Link>
+      <button disabled={!!editor||saving||busy} onClick={()=>void load()} className={subtle}><RefreshCw size={16} className={busy?"animate-spin":""}/>Refresh</button>
+    </>}/>
+    <div className={surface+" flex flex-wrap items-center justify-between gap-3 p-3"}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button aria-label="Previous day" disabled={!!editor||saving} className={subtle} onClick={()=>changeDate(shiftDayKey(date,-1))}><ChevronLeft size={18}/></button>
+        <input aria-label="Dispatch date" type="date" className={control} value={date} disabled={!!editor||saving} onChange={e=>changeDate(e.target.value)}/>
+        <button aria-label="Next day" disabled={!!editor||saving} className={subtle} onClick={()=>changeDate(shiftDayKey(date,1))}><ChevronRight size={18}/></button>
+        <button disabled={!!editor||saving} className={subtle} onClick={()=>changeDate(localDay())}>Today</button>
       </div>
-
-      <div className="mt-3 space-y-1">
-        <p className="text-sm font-semibold text-slate-800">
-          {getCustomerName(job)}
-        </p>
-
-        <p className="text-sm text-slate-500">
-          {getMachineName(job)}
-        </p>
-      </div>
-
-      <p className="mt-3 line-clamp-3 text-sm text-slate-600">
-        {job?.fault_reported ??
-          "No fault recorded."}
-      </p>
-
-      {assignment.notes ? (
-        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          {assignment.notes}
-        </p>
-      ) : null}
-
-      {assignment.last_location ? (
-        <a
-          href={`https://maps.google.com/?q=${assignment.last_location.latitude},${assignment.last_location.longitude}`}
-          target="_blank"
-          rel="noreferrer"
-          className="mt-3 flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-        >
-          <span>Last GPS: {assignment.last_location.phase === "arrival" ? "On site" : "Travel started"}</span>
-          <span>{formatRelativeTime(assignment.last_location.capturedAt)}</span>
-        </a>
-      ) : null}
-
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-500">
-        <span>Updated {formatRelativeTime(assignment.updated_at)}</span>
-        {isAssignmentOverdue(assignment) ? (
-          <span className="rounded-full bg-red-100 px-2.5 py-1 font-bold text-red-700">Overdue</span>
-        ) : null}
-      </div>
-
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <PriorityBadge
-          priority={job?.priority ?? "normal"}
-        />
-
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => onEdit(assignment)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700"
-          >
-            Edit
-          </button>
-
-          <button
-            type="button"
-            disabled={deleting || moving}
-            onClick={() =>
-              void onRemove(assignment.id)
-            }
-            className="rounded-lg border border-red-200 px-3 py-2 text-xs font-bold text-red-600 disabled:opacity-50"
-          >
-            {deleting
-              ? "Removing..."
-              : moving
-                ? "Moving..."
-                : "Remove"}
-          </button>
-        </div>
-      </div>
+      <div className="text-xs text-[var(--text-secondary)]">{busy?"Loading…":loadError?"Refresh required":lastRefresh?`Updated ${age(new Date(lastRefresh).toISOString())} · ${date===localDay()?"Refresh every 30s when visible":"Historical / future date"}`:""}</div>
     </div>
-  );
+    {loadError&&<div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">{loadError} {data?"Showing the last loaded snapshot; booking actions are disabled.":""}</div>}
+    {notice&&<p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice}</p>}
+    {data&&<>
+      <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+        <Metric title="Unallocated jobs" value={pending.length} icon={<Plus size={17}/>} active={view==="queue"} onClick={()=>{setTarget("");setQueueFilter("unallocated");switchView("queue");}}/>
+        <Metric title="Bookings on date" value={activeRows.length} icon={<CalendarDays size={17}/>} active={view==="day"&&status==="all"} onClick={()=>{setStatus("all");switchView("day");}}/>
+        <Metric title="Travelling / working" value={rows.filter(a=>["travelling","in_progress"].includes(a.assignment_status)).length} icon={<Users size={17}/>} onClick={()=>{setStatus("active");switchView("day");}}/>
+        <Metric title="Past booking finish" value={rows.filter(a=>overdue(a,now)).length} icon={<AlertTriangle size={17}/>} onClick={()=>{setStatus("overdue");switchView("day");}}/>
+      </div>
+      {(data.jobCount!==jobs.length||data.assignmentCount!==rows.length||data.eventCount!==data.events.length||Object.values(states).includes("unknown"))&&<p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">Counts refer to loaded records. Jobs: {countLimit(data.jobCount,jobs.length)||"loaded"}; bookings: {countLimit(data.assignmentCount,rows.length)||"loaded"}; staff events: {countLimit(data.eventCount,data.events.length)||"loaded"}. Unknown booking states cannot be allocated here.</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <button aria-pressed={view==="day"} className={view==="day"?primary:subtle} onClick={()=>{setStatus("all");switchView("day");}}>Schedule</button>
+        <button aria-pressed={view==="queue"} className={view==="queue"?primary:subtle} onClick={()=>{setTarget("");setQueueFilter("unallocated");switchView("queue");}}>Allocation queue <span className="rounded-md bg-black/10 px-1.5 text-xs">{pending.length}</span></button>
+        <div className="ml-auto flex min-w-44 flex-1 items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3"><Search size={17} className="shrink-0 text-[var(--text-secondary)]"/><input aria-label="Search dispatch" placeholder="Search job, customer, machine…" value={search} onChange={e=>{setSearch(e.target.value);setPage(1);}} className="min-h-10 w-full min-w-0 bg-transparent text-sm outline-none"/></div>
+        <label className="inline-flex items-center gap-2 px-2 text-sm"><input type="checkbox" checked={urgent} onChange={e=>{setUrgent(e.target.checked);setPage(1);}}/>High / urgent</label>
+      </div>
+      {view==="queue"?<section className={surface+" overflow-hidden"}>
+        <div className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] p-4">
+          <div className="min-w-40 flex-1"><h2 className="font-bold">Allocation queue</h2><p className="text-xs text-[var(--text-secondary)]">Unallocated means no active booking on any date, for the loaded jobs.</p></div>
+          {target&&<button className={subtle} onClick={()=>{setTarget("");setPage(1);}}>For {data.technicians.find(t=>t.user_id===target)?.full_name} <X size={14}/></button>}
+          <select aria-label="Booking state" className={control} value={queueFilter} onChange={e=>{setQueueFilter(e.target.value as typeof queueFilter);setPage(1);}}><option value="unallocated">Unallocated</option><option value="booked">Already booked</option><option value="unknown">Needs verification</option><option value="all">All loaded jobs</option></select>
+        </div>
+        {list.length?list.map(j=><article key={j.id} className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] p-3.5 last:border-b-0">
+          <Link href={`/jobs/${j.id}`} className="min-w-0 flex-1 basis-44"><div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{j.job_number}</span><Priority priority={j.priority}/></div><div className="mt-1 text-sm font-medium">{customer(j)}</div><p className="mt-0.5 text-xs text-[var(--text-secondary)]">{machine(j)} · {label(j.status??"")}</p></Link>
+          <p className="line-clamp-2 min-w-0 flex-1 basis-44 text-sm text-[var(--text-secondary)]">{j.fault_reported||"No fault recorded"}</p>
+          {states[j.id]==="unallocated"?<button className={primary} disabled={!writable} onClick={()=>begin(j)}><Plus size={15}/>Book</button>:<span className="rounded-md bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs font-semibold">{states[j.id]==="booked"?"Active booking exists":"Booking unverified"}</span>}
+          <Link aria-label={`Open ${j.job_number}`} className={subtle} href={`/jobs/${j.id}`}>Open<ChevronRight size={14}/></Link>
+        </article>):<p className="p-8 text-center text-sm text-[var(--text-secondary)]">No jobs match this queue.</p>}
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] px-4 py-3 text-xs"><span>{queue.length} matching loaded jobs</span><div className="flex items-center gap-2"><button className={subtle} disabled={page===1} onClick={()=>setPage(v=>v-1)}>Previous</button><span>{page} / {Math.max(1,Math.ceil(queue.length/20))}</span><button className={subtle} disabled={page*20>=queue.length} onClick={()=>setPage(v=>v+1)}>Next</button></div></div>
+      </section>:<>
+        <div className="flex flex-wrap gap-2">
+          <select className={control} aria-label="Engineer" value={techFilter} onChange={e=>setTechFilter(e.target.value)}><option value="all">All engineers</option>{data.technicians.map(t=><option key={t.user_id} value={t.user_id}>{t.full_name}</option>)}</select>
+          <select className={control} aria-label="Booking status" value={status} onChange={e=>setStatus(e.target.value)}><option value="all">All except cancelled</option><option value="active">Travelling / working</option><option value="overdue">Past booking finish</option>{["scheduled","confirmed","travelling","in_progress","completed","cancelled"].map(s=><option key={s} value={s}>{label(s)}</option>)}</select>
+        </div>
+        <div className="grid items-start gap-3 md:grid-cols-2 2xl:grid-cols-3">
+          {displayedTechs.map(t=>{
+            const all=byTech.get(t.user_id)??[],events=staffByTech.get(t.user_id)??[];
+            const bookedHours=all.filter(a=>a.assignment_status!=="cancelled").reduce((sum,a)=>sum+clippedHours(a.scheduled_start,a.scheduled_end,new Date(data.rangeStart),new Date(data.rangeEnd)),0);
+            const scheduled=all.filter(a=>status==="active"?["travelling","in_progress"].includes(a.assignment_status)&&matchesWithoutStatus(a):status==="overdue"?overdue(a,now)&&matchesWithoutStatus(a):matches(a));
+            const live=all.find(a=>["travelling","in_progress"].includes(a.assignment_status));
+            const drop=dragged?rows.find(a=>a.id===dragged):null;
+            const dropOK=!!drop&&writable&&t.user_id!==drop.user_id&&t.eligibleBranchIds.includes(drop.branch_id);
+            function matchesWithoutStatus(a:Assignment){const j=rel(a.jobs);return (!urgent||isUrgent(j?.priority??""))&&matchesPlanner(search,j?.job_number,customer(j),machine(j),j?.fault_reported,a.notes,a.assignment_status);}
+            return <section key={t.user_id} className={surface+(dropOK?" ring-2 ring-emerald-300":"")} onDragOver={e=>{if(dropOK)e.preventDefault();}} onDrop={e=>{e.preventDefault();if(dropOK&&drop)edit(drop,t.user_id);setDragged(null);}}>
+              <div className="border-b border-[var(--border)] p-3.5"><div className="flex items-center justify-between gap-2"><div className="min-w-0"><p className="truncate font-bold">{t.full_name}</p><p className="text-xs text-[var(--text-secondary)]">{t.job_title||"Engineer"}</p></div><Status value={live?.assignment_status??(all.some(a=>isActiveBooking(a.assignment_status))?"Booked":"No active booking shown")}/></div>
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]"><Clock3 size={14}/>{bookedHours.toFixed(1)} booked hrs · {all.filter(a=>isActiveBooking(a.assignment_status)).length} active · {events.length} staff events</div>
+              {data.canManage&&<button disabled={!writable} className={subtle+" mt-3 w-full"} onClick={()=>pickForEngineer(t)}><Plus size={15}/>Allocate job</button>}</div>
+              <div className="space-y-2 p-2.5">
+                {events.map(event=><div key={event.id} className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950"><strong>{event.title||label(event.event_type)}</strong><p>{dayTime(event.starts_at,date)}–{dayTime(event.ends_at,date)} · Staff event</p></div>)}
+                {scheduled.map(a=><BookingCard key={a.id} assignment={a} date={date} now={now} editable={writable&&isPlannedBooking(a.assignment_status)} onEdit={()=>edit(a)} onDrag={()=>setDragged(a.id)} onDragEnd={()=>setDragged(null)}/>)}
+                {!scheduled.length&&<p className="rounded-lg border border-dashed border-[var(--border)] p-5 text-center text-xs text-[var(--text-secondary)]">{all.length?"No bookings match the filters.":"No bookings shown for this date."}</p>}
+              </div>
+            </section>;
+          })}
+        </div>
+        {!displayedTechs.length&&<p className={surface+" p-5 text-sm"}>No engineers found for this depot and filter.</p>}
+        {hiddenRows.length>0&&<section className={surface+" space-y-2 p-4"}><h2 className="font-bold">Bookings without a displayed active engineer</h2>{hiddenRows.filter(matches).map(a=><BookingCard key={a.id} assignment={a} date={date} now={now} editable={writable&&isPlannedBooking(a.assignment_status)} onEdit={()=>edit(a)} onDrag={()=>{}} onDragEnd={()=>{}}/>)}</section>}
+      </>}
+    </>}
+    {editor&&data&&<BookingEditor editor={editor} setEditor={setEditor} technicians={data.technicians} saving={saving} blocked={blocked} error={editError} onClose={close} onSave={save}/>}
+  </main>;
 }
-
-function StatusBadge({
-  status,
-}: {
-  status: AssignmentStatus;
-}) {
-  const className: Record<
-    AssignmentStatus,
-    string
-  > = {
-    scheduled:
-      "bg-sky-50 text-sky-700 ring-sky-200",
-    confirmed:
-      "bg-indigo-50 text-indigo-700 ring-indigo-200",
-    travelling:
-      "bg-amber-50 text-amber-800 ring-amber-200",
-    in_progress:
-      "bg-emerald-50 text-emerald-700 ring-emerald-200",
-    completed:
-      "bg-slate-100 text-slate-700 ring-slate-200",
-    cancelled:
-      "bg-red-50 text-red-700 ring-red-200",
-  };
-
-  return (
-    <span
-      className={`rounded-full px-3 py-1 text-xs font-bold ring-1 ${className[status]}`}
-    >
-      {formatLabel(status)}
-    </span>
-  );
+function Metric({title,value,icon,active,onClick}:{title:string;value:number;icon:React.ReactNode;active?:boolean;onClick:()=>void}){
+  return <button onClick={onClick} className={surface+" p-3 text-left hover:bg-[var(--surface-muted)] "+(active?"ring-1 ring-emerald-500":"")}><div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">{icon}{title}</div><div className="mt-2 text-2xl font-bold tabular-nums">{value}</div></button>;
 }
-
-function PriorityBadge({
-  priority,
-}: {
-  priority: string;
-}) {
-  const normalised = priority
-    .trim()
-    .toLowerCase();
-
-  const className =
-    normalised === "urgent" ||
-    normalised === "emergency"
-      ? "bg-red-50 text-red-700"
-      : normalised === "high"
-        ? "bg-amber-50 text-amber-800"
-        : "bg-slate-100 text-slate-600";
-
-  return (
-    <span
-      className={`rounded-full px-2.5 py-1 text-xs font-bold ${className}`}
-    >
-      {formatLabel(priority)}
-    </span>
-  );
+function Status({value}:{value:string}){const style=value==="in_progress"?"bg-emerald-100 text-emerald-900":value==="travelling"?"bg-blue-100 text-blue-900":value==="scheduled"||value==="confirmed"?"bg-amber-100 text-amber-900":"bg-slate-100 text-slate-700";return <span className={"shrink-0 rounded-md px-2 py-1 text-[11px] font-semibold "+style}>{label(value)}</span>;}
+function Priority({priority}:{priority:string}){return isUrgent(priority??"")?<span className="rounded-md bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-900">{label(priority)}</span>:null;}
+function BookingCard({assignment:a,date,now,editable,onEdit,onDrag,onDragEnd}:{assignment:Assignment;date:string;now:number;editable:boolean;onEdit:()=>void;onDrag:()=>void;onDragEnd:()=>void}){
+  const job=rel(a.jobs),gps=a.last_location;
+  return <article draggable={editable} onDragStart={e=>{e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",a.id);onDrag();}} onDragEnd={onDragEnd} className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3">
+    <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs font-semibold">{dayTime(a.scheduled_start,date)} – {dayTime(a.scheduled_end,date)}</span><Status value={a.assignment_status}/></div>
+    <Link href={`/jobs/${a.job_id}`} className="mt-2 block font-bold hover:underline">{job?.job_number||"Open job"}</Link>
+    <p className="mt-1 text-sm font-medium">{customer(job)}</p><p className="text-xs text-[var(--text-secondary)]">{machine(job)}</p>
+    {job?.fault_reported&&<p className="mt-2 line-clamp-2 text-xs text-[var(--text-secondary)]">{job.fault_reported}</p>}
+    {a.notes&&<p className="mt-2 break-words text-xs text-[var(--text-secondary)]">Notes: {a.notes}</p>}
+    {gps&&gps.jobId===a.job_id&&<a href={`https://maps.google.com/?q=${gps.latitude},${gps.longitude}`} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300"><MapPin size={14}/>Last recorded GPS · {age(gps.capturedAt)}</a>}
+    <div className="mt-3 flex flex-wrap items-center gap-2"><Priority priority={job?.priority??"normal"}/>{overdue(a,now)&&<span className="rounded-md bg-red-100 px-2 py-1 text-xs font-semibold text-red-900">Past finish</span>}<span className="text-[11px] text-[var(--text-secondary)]">Updated {age(a.updated_at)}</span>{editable&&<button className={subtle+" ml-auto min-h-8 py-1 text-xs"} onClick={onEdit}>Edit / move</button>}</div>
+  </article>;
 }
-
-function getRelated<T>(
-  value: T | T[] | null,
-): T | null {
-  if (!value) {
-    return null;
-  }
-
-  return Array.isArray(value)
-    ? value[0] ?? null
-    : value;
-}
-
-function getCustomerName(job: Job | null) {
-  if (!job) {
-    return "Customer not recorded";
-  }
-
-  const customer = getRelated(job.customers);
-
-  return (
-    customer?.business_name ||
-    customer?.contact_name ||
-    "Customer not recorded"
-  );
-}
-
-function getMachineName(job: Job | null) {
-  if (!job) {
-    return "Machine not recorded";
-  }
-
-  const machine = getRelated(job.machines);
-
-  if (!machine) {
-    return "Machine not recorded";
-  }
-
-  const name = [
-    machine.make,
-    machine.model,
-  ]
-    .filter(Boolean)
-    .join(" ");
-
-  const registration = machine.registration
-    ? ` • ${machine.registration}`
-    : "";
-
-  return `${name || "Machine"}${registration}`;
-}
-
-function combineDateTime(
-  date: string,
-  time: string,
-) {
-  if (!date || !time) {
-    return null;
-  }
-
-  const value = new Date(`${date}T${time}:00`);
-
-  if (Number.isNaN(value.getTime())) {
-    return null;
-  }
-
-  return value.toISOString();
-}
-
-function toDateInput(value: string) {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return getToday();
-  }
-
-  const offset = date.getTimezoneOffset();
-
-  return new Date(
-    date.getTime() - offset * 60_000,
-  )
-    .toISOString()
-    .slice(0, 10);
-}
-
-function toTimeInput(value: string) {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return "";
-  }
-
-  return date.toLocaleTimeString("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-}
-
-function formatTime(value: string) {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return "—";
-  }
-
-  return new Intl.DateTimeFormat("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(date);
-}
-
-function formatLabel(value: string) {
-  return value
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, (character) =>
-      character.toUpperCase(),
-    );
-}
-
-function addDaysToDateInput(
-  value: string,
-  days: number,
-) {
-  const date = new Date(`${value}T12:00:00`);
-  date.setDate(date.getDate() + days);
-
-  return getDateInput(date);
-}
-
-function getDateInput(date: Date) {
-  const year = date.getFullYear();
-  const month = String(
-    date.getMonth() + 1,
-  ).padStart(2, "0");
-  const day = String(
-    date.getDate(),
-  ).padStart(2, "0");
-
-  return `${year}-${month}-${day}`;
-}
-
-function getToday() {
-  return getDateInput(new Date());
-}
-
-function getErrorMessage(
-  value: unknown,
-  fallback: string,
-) {
-  if (
-    typeof value === "object" &&
-    value !== null &&
-    "error" in value
-  ) {
-    const possibleError = (
-      value as { error?: unknown }
-    ).error;
-
-    if (
-      typeof possibleError === "string" &&
-      possibleError.trim()
-    ) {
-      return possibleError;
-    }
-  }
-
-  return fallback;
+function BookingEditor({editor:e,setEditor,technicians,saving,blocked,error,onClose,onSave}:{editor:Editor;setEditor:(editor:Editor)=>void;technicians:Technician[];saving:boolean;blocked:boolean;error:string;onClose:()=>void;onSave:(cancel?:boolean)=>void}){
+  const dialog=useRef<HTMLDialogElement>(null);
+  const [confirmCancel,setConfirmCancel]=useState(false);
+  useEffect(()=>{const node=dialog.current;if(node&&!node.open)node.showModal();return()=>{if(node?.open)node.close();};},[]);
+  const eligible=technicians.filter(t=>t.eligibleBranchIds.includes(e.branchId));
+  const valid=eligible.some(t=>t.user_id===e.userId);
+  const submit=(event:FormEvent)=>{event.preventDefault();onSave(false);};
+  return <dialog ref={dialog} onCancel={event=>{event.preventDefault();onClose();}} className="m-auto w-[min(94vw,550px)] max-h-[90dvh] overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] backdrop-blur-xl p-0 text-[var(--text-primary)] shadow-xl backdrop:bg-slate-950/50">
+    <form onSubmit={submit} className="space-y-4 p-5">
+      <div className="flex items-start justify-between gap-3"><div><h2 className="text-lg font-bold">{e.original?"Edit booking":"Allocate job"}</h2><p className="mt-1 text-sm text-[var(--text-secondary)]">{e.label}</p></div><button type="button" className={subtle} aria-label="Close booking editor" disabled={saving} onClick={onClose}><X size={17}/></button></div>
+      <label className="block text-sm font-semibold">Engineer<select required value={e.userId} disabled={saving} onChange={event=>setEditor({...e,userId:event.target.value})} className={control+" mt-1 w-full"}><option value="">Choose engineer</option>{!valid&&e.userId&&<option disabled value={e.userId}>Previous engineer – choose another</option>}{eligible.map(t=><option key={t.user_id} value={t.user_id}>{t.full_name}</option>)}</select></label>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="text-sm font-semibold">Start date<input className={control+" mt-1 w-full"} type="date" required value={e.startDate} onChange={event=>setEditor({...e,startDate:event.target.value,endDate:!e.original?event.target.value:e.endDate})} disabled={saving}/></label>
+        <label className="text-sm font-semibold">Start time<input className={control+" mt-1 w-full"} type="time" required value={e.startTime} onChange={event=>setEditor({...e,startTime:event.target.value})} disabled={saving}/></label>
+        <label className="text-sm font-semibold">Finish date<input className={control+" mt-1 w-full"} type="date" required value={e.endDate} onChange={event=>setEditor({...e,endDate:event.target.value})} disabled={saving}/></label>
+        <label className="text-sm font-semibold">Finish time<input className={control+" mt-1 w-full"} type="time" required value={e.endTime} onChange={event=>setEditor({...e,endTime:event.target.value})} disabled={saving}/></label>
+      </div>
+      <label className="block text-sm font-semibold">Booking notes<textarea className={control+" mt-1 w-full"} rows={3} maxLength={5000} value={e.notes} onChange={event=>setEditor({...e,notes:event.target.value})} disabled={saving}/></label>
+      <p className="text-xs text-[var(--text-secondary)]">Schedule conflicts and staff events are checked when saving. Changes apply only to this booking.</p>
+      {error&&<p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">{error}</p>}
+      {confirmCancel?<div className="rounded-lg border border-red-200 p-3 text-sm"><p>Cancel this booking? The record remains in schedule history.</p><div className="mt-2 flex gap-2"><button type="button" className={subtle} onClick={()=>setConfirmCancel(false)} disabled={saving}>Keep booking</button><button type="button" className="rounded-lg bg-red-700 px-3 py-2 text-white disabled:opacity-50" disabled={saving||blocked} onClick={()=>onSave(true)}>Confirm cancellation</button></div></div>:<div className="flex flex-wrap items-center justify-between gap-2">{e.original&&<button type="button" onClick={()=>setConfirmCancel(true)} disabled={saving||blocked} className="rounded-lg border border-red-300 px-3 py-2 text-sm font-semibold text-red-700 disabled:opacity-50">Cancel booking</button>}<div className="ml-auto flex gap-2"><button type="button" className={subtle} disabled={saving} onClick={onClose}>Close</button><button type="submit" disabled={saving||blocked||!valid} className={primary}>{saving?"Saving…":e.original?"Save booking":"Book job"}</button></div></div>}
+    </form>
+  </dialog>;
 }

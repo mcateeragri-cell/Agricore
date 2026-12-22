@@ -63,6 +63,7 @@ export type OfficeReviewCompletion = {
 
 export type OfficeReviewQueueItem = {
   completionId: string;
+  completionStatus: OfficeReviewStatus;
   jobId: string;
   jobNumber: string;
 
@@ -79,6 +80,10 @@ export type OfficeReviewQueueItem = {
 };
 
 export type OfficeReviewQueueResponse = {
+  companyId: string;
+  branchId: string|null;
+  canDecide: boolean;
+  loadedCounts: Record<OfficeReviewStatus,number>;
   reviewer: {
     id: string;
     fullName: string;
@@ -129,6 +134,14 @@ export type OfficeReviewPhoto = {
 };
 
 export type OfficeReviewDetailResponse = {
+  companyId: string;
+  branchId: string|null;
+  canDecide: boolean;
+  decisionBlock: string;
+  evidenceComplete: boolean;
+  linkedInvoiceExists: boolean;
+  canInvoice: boolean;
+  jobVersion: string;
   reviewer: {
     id: string;
     fullName: string;
@@ -174,6 +187,9 @@ export type OfficeReviewDecisionRequest = {
   action: OfficeReviewDecision;
   officeNotes?: string;
   rejectionReason?: string;
+  expectedCompletionVersion: string;
+  expectedJobVersion: string;
+  scope: {companyId:string;branchId:string|null};
 };
 
 export type OfficeReviewDecisionResponse = {

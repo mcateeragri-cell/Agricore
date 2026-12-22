@@ -127,13 +127,13 @@ export default function EditMachineModal({
               />
             </Field>
 
-            <Field label="Current hours">
+            <Field label="Current hours (use Record hours to update)">
               <input
                 type="number"
                 min="0"
                 step="0.1"
                 value={form.hours}
-                onChange={(event) => onChange("hours", event.target.value)}
+                readOnly
                 className={inputClassName}
               />
             </Field>

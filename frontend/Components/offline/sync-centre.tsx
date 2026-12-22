@@ -105,7 +105,7 @@ export default function SyncCentre({ compact = false }: { compact?: boolean }) {
                       {item.lastError ? <p className="mt-1 text-xs font-bold text-red-600 dark:text-red-300">{item.lastError}</p> : null}
                     </div>
                     <span className="rounded-full bg-slate-200 px-2 py-1 text-[10px] font-black uppercase text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                      {item.attempts > 0 ? "Retry" : "Pending"}
+                      {item.reviewRequired ? "Review" : item.attempts > 0 ? "Retry" : "Pending"}
                     </span>
                   </div>
                   {item.attempts > 0 ? (

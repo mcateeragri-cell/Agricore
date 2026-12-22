@@ -55,12 +55,12 @@ const TYPE_LABELS: Record<ResultType, string> = {
   user: "User",
 };
 
-const QUICK_ACTIONS: QuickAction[] = [
-  { label: "New job", href: "/jobs/new" },
-  { label: "Customers", href: "/customers" },
-  { label: "Machines", href: "/machines" },
-  { label: "New quote", href: "/quotes/new" },
-  { label: "New stock item", href: "/stock/new" },
+const QUICK_ACTIONS: (QuickAction & {feature: string; permission: string})[] = [
+  { label: "New job", href: "/jobs/new", feature: "jobs", permission: "jobs.edit" },
+  { label: "Customers", href: "/customers", feature: "customers", permission: "customers.edit" },
+  { label: "Machines", href: "/machines", feature: "machines", permission: "machines.edit" },
+  { label: "New quote", href: "/quotes/new", feature: "quotes", permission: "quotes.manage" },
+  { label: "New stock item", href: "/stock/new", feature: "stock", permission: "stock.manage" },
 ];
 
 function ResultIcon({ type }: { type: ResultType }) {
@@ -79,6 +79,13 @@ export default function GlobalSearch() {
   const pathname = usePathname();
   const { userState } = useNavigationUser();
   const enabled = userState.enabledFeatures.includes("global_search");
+  const quickActions = useMemo(() => {
+    if (["technician", "apprentice", "read_only"].includes(userState.role ?? "")) return [];
+    const admin = ["company_admin", "administrator"].includes(userState.role ?? "") ||
+      ["super_admin", "platform_admin"].includes(userState.platformRole ?? "");
+    return QUICK_ACTIONS.filter(a => userState.enabledFeatures.includes(a.feature) &&
+      (admin || userState.permissions.includes(a.permission)));
+  }, [userState]);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
@@ -112,6 +119,9 @@ export default function GlobalSearch() {
 
   useEffect(() => {
     setOpen(false);
+    setQuery("");
+    setResults([]);
+    setActiveIndex(0);
   }, [pathname]);
 
   useEffect(() => {
@@ -122,6 +132,9 @@ export default function GlobalSearch() {
       return;
     }
 
+    setResults([]);
+    setActiveIndex(0);
+    setLoading(true);
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setLoading(true);
@@ -133,6 +146,7 @@ export default function GlobalSearch() {
         });
         const body = (await response.json()) as SearchResponse;
         if (!response.ok) throw new Error(body.error || "Unable to search AgriCore.");
+        if (controller.signal.aborted) return;
         setResults(body.results ?? []);
         setActiveIndex(0);
       } catch (caught) {
@@ -160,8 +174,8 @@ export default function GlobalSearch() {
   }, [results]);
 
   const flatItems = useMemo(
-    () => (query.trim().length >= 2 ? results.map((result) => result.href) : QUICK_ACTIONS.map((action) => action.href)),
-    [query, results],
+    () => (query.trim().length >= 2 ? results.map((result) => result.href) : quickActions.map((action) => action.href)),
+    [query, results, quickActions],
   );
 
   function navigate(href: string) {
@@ -173,7 +187,7 @@ export default function GlobalSearch() {
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((current) => Math.min(flatItems.length - 1, current + 1));
+      setActiveIndex((current) => Math.max(0, Math.min(flatItems.length - 1, current + 1)));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       setActiveIndex((current) => Math.max(0, current - 1));
@@ -190,7 +204,7 @@ export default function GlobalSearch() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="fixed right-5 top-5 z-20 hidden items-center gap-2 rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-sm font-bold text-slate-700 shadow-sm backdrop-blur transition hover:border-emerald-300 hover:text-emerald-800 lg:flex dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-200"
+        className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-sm font-bold text-slate-700 transition hover:border-emerald-300 hover:text-emerald-800 lg:flex dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-200"
         aria-label="Open AgriCore global search"
       >
         <Search className="h-4 w-4" />
@@ -224,7 +238,7 @@ export default function GlobalSearch() {
                 <div>
                   <p className="px-2 pb-2 text-xs font-black uppercase tracking-[0.13em] text-slate-500">Quick actions</p>
                   <div className="space-y-1">
-                    {QUICK_ACTIONS.map((action, index) => (
+                    {quickActions.map((action, index) => (
                       <button
                         type="button"
                         key={action.href}

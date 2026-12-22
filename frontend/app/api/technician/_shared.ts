@@ -1,5 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 
 import {
   getAuthenticatedUserContext,
@@ -56,7 +56,9 @@ export async function getTechnicianAuth() {
   const context =
     await getAuthenticatedUserContext();
 
-  if (!context) {
+  const requestedScope = (await headers()).get("X-AgriCore-Technician-Scope");
+  const matches = !requestedScope || (context && requestedScope === JSON.stringify([context.userId,context.companyId,context.activeBranchId ?? null]));
+  if (!context || !matches) {
     return {
       supabase,
       user: null,
@@ -70,7 +72,7 @@ export async function getTechnicianAuth() {
       role: "",
       permissions: [] as string[],
       isManager: false,
-      error: "You must be signed in.",
+      error: matches ? "You must be signed in." : "The active technician workspace changed. Refresh before continuing.",
     };
   }
 

@@ -37,6 +37,9 @@ type Props = {
   machineModel: string;
   currentHours: number;
   estimatedHoursPerWeek: number;
+  canManage:boolean;
+  canCreateJob:boolean;
+  branchId:string;
 };
 
 function one<T>(value: T | T[] | null): T | null {
@@ -65,6 +68,7 @@ export default function ServiceProgrammesPanel({
   machineModel,
   currentHours,
   estimatedHoursPerWeek,
+  canManage,canCreateJob,branchId,
 }: Props) {
   const [programmes, setProgrammes] = useState<Programme[]>([]);
   const [assignment, setAssignment] = useState<Assignment | null>(null);
@@ -203,7 +207,7 @@ export default function ServiceProgrammesPanel({
   }, [assignment, currentHours, estimatedHoursPerWeek]);
 
   async function assignProgramme() {
-    if (!selectedProgrammeId || assignment) return;
+    if (!canManage||saving||!selectedProgrammeId || assignment) return;
 
     setSaving(true);
     setError("");
@@ -232,7 +236,7 @@ export default function ServiceProgrammesPanel({
   }
 
   async function removeAssignment() {
-    if (!assignment) return;
+    if (!canManage||saving||!assignment) return;
 
     const { error: updateError } = await supabase
       .from("machine_service_programmes")
@@ -245,7 +249,7 @@ export default function ServiceProgrammesPanel({
   }
 
   async function createServiceJob() {
-    if (!assignment || !status) return;
+    if (!canCreateJob||saving||!assignment || !status) return;
 
     setSaving(true);
     setError("");
@@ -262,6 +266,7 @@ export default function ServiceProgrammesPanel({
       .insert({
         company_id: companyId,
         customer_id: customerId,
+        branch_id: branchId,
         machine_id: machineId,
         status: "open",
         priority: status.overdue ? "high" : "normal",
@@ -284,7 +289,7 @@ export default function ServiceProgrammesPanel({
   }
 
   async function markCompleted() {
-    if (!assignment || !status) return;
+    if (!canManage||saving||!assignment || !status) return;
 
     setSaving(true);
     setError("");
@@ -356,8 +361,7 @@ export default function ServiceProgrammesPanel({
 
       {loading ? (
         <p className="mt-5 text-sm text-slate-500">Loading service programme…</p>
-      ) : !assignment ? (
-        <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+      ) : !assignment ? (!canManage?<p className="mt-5 text-sm">No active programme assigned.</p>:<div className="mt-5 flex flex-col gap-3 sm:flex-row">
           <select
             value={selectedProgrammeId}
             onChange={(event) => setSelectedProgrammeId(event.target.value)}
@@ -378,8 +382,8 @@ export default function ServiceProgrammesPanel({
           >
             Assign
           </Button>
-        </div>
-      ) : status ? (
+        </div>)
+      : status ? (
         <div className="mt-5">
           <div
             className={`rounded-2xl border p-5 ${
@@ -452,14 +456,14 @@ export default function ServiceProgrammesPanel({
               </div>
             ) : null}
 
-            <div className="mt-5 flex flex-wrap gap-3">
-              <Button
+            {canManage&&<div className="mt-5 flex flex-wrap gap-3">
+              {canCreateJob&&<Button
                 type="button"
                 disabled={saving}
                 onClick={() => void createServiceJob()}
               >
                 Create service job
-              </Button>
+              </Button>}
 
               <Button
                 type="button"
@@ -478,7 +482,7 @@ export default function ServiceProgrammesPanel({
               >
                 Remove programme
               </button>
-            </div>
+            </div>}
           </div>
         </div>
       ) : null}

@@ -10,6 +10,8 @@ import {
 import {
   createSupabaseServerClient,
 } from "@/lib/supabase-server";
+import { createSupabaseAdmin } from "@/lib/payments/supabase-admin";
+import { bookingStates, canReceiveJob, isOpenDispatchJob, isPlannedBooking, sameBookingVersion, validBookingWindow, validDateKey, validDispatchDayRange, type BookingVersion } from "@/lib/service/dispatch";
 import { loadFieldOperationsSettings } from "@/lib/field-operations-settings";
 function canManageDispatch(
   permissions: string[],
@@ -20,16 +22,6 @@ function canManageDispatch(
     permissions.includes("calendar.manage")
   );
 }
-
-type AssignmentPayload = {
-  jobId?: string;
-  userId?: string;
-  scheduledStart?: string;
-  scheduledEnd?: string;
-  notes?: string;
-};
-
-
 
 export async function GET(
   request: NextRequest,
@@ -75,7 +67,7 @@ export async function GET(
         "date",
       ) ?? getLocalDate();
 
-    if (!isValidDateInput(selectedDate)) {
+    if (!validDateKey(selectedDate)) {
       return NextResponse.json(
         {
           error:
@@ -92,20 +84,23 @@ export async function GET(
       1,
     );
 
-    const startOfDay = new Date(
-      `${selectedDate}T00:00:00`,
-    ).toISOString();
+    const requestedStart=request.nextUrl.searchParams.get("start");
+    const requestedEnd=request.nextUrl.searchParams.get("end");
+    if((requestedStart!==null||requestedEnd!==null)&&!validDispatchDayRange(selectedDate,requestedStart??"",requestedEnd??""))
+      return deny("The selected date bounds are invalid.",400);
+    const startOfDay = requestedStart ? new Date(requestedStart).toISOString() : new Date(`${selectedDate}T00:00:00`).toISOString();
+    const startOfNextDay = requestedEnd ? new Date(requestedEnd).toISOString() : new Date(`${nextDate}T00:00:00`).toISOString();
 
-    const startOfNextDay = new Date(
-      `${nextDate}T00:00:00`,
-    ).toISOString();
-
+    const branchIds = auth.activeBranchId ? [auth.activeBranchId] : auth.accessibleOperationalBranchIds;
+    const canManage = canManageDispatch(auth.permissions) && auth.role !== "read_only" && auth.operationsScope !== "own_jobs";
+    if(!branchIds.length) return NextResponse.json({date:selectedDate,companyId:auth.companyId,branchId:auth.activeBranchId,rangeStart:startOfDay,rangeEnd:startOfNextDay,technicians:[],jobs:[],assignments:[],events:[],bookingStates:{},jobCount:0,assignmentCount:0,eventCount:0,canManage:false});
     const [
       techniciansResult,
       jobsResult,
       assignmentsResult,
       technicianScopesResult,
       technicianAccessResult,
+      staffEventsResult,
     ] = await Promise.all([
       supabase
         .from("company_member_profiles")
@@ -136,6 +131,7 @@ export async function GET(
           fault_reported,
           opened_date,
           created_at,
+          branch_id,
           customers (
             id,
             contact_name,
@@ -147,26 +143,27 @@ export async function GET(
             model,
             registration
           )
-        `)
+        `, {count:"exact"})
         .eq(
           "company_id",
           auth.companyId,
         )
-        .in("branch_id", auth.activeBranchId ? [auth.activeBranchId] : auth.accessibleOperationalBranchIds)
+        .in("branch_id", branchIds)
         .not(
           "status",
           "in",
-          '("completed","cancelled")',
+          '("completed","cancelled","canceled","closed","invoiced","void")',
         )
         .order("created_at", {
           ascending: false,
-        }),
+        }).limit(250),
 
       supabase
         .from("job_assignments")
         .select(`
           id,
           job_id,
+          branch_id,
           user_id,
           scheduled_start,
           scheduled_end,
@@ -195,14 +192,14 @@ export async function GET(
               registration
             )
           )
-        `)
+        `, {count:"exact"})
         .eq(
           "company_id",
           auth.companyId,
         )
-        .in("branch_id", auth.activeBranchId ? [auth.activeBranchId] : auth.accessibleOperationalBranchIds)
-        .gte(
-          "scheduled_start",
+        .in("branch_id", branchIds)
+        .gt(
+          "scheduled_end",
           startOfDay,
         )
         .lt(
@@ -222,6 +219,8 @@ export async function GET(
         .from("company_member_branch_access")
         .select("user_id,branch_id")
         .eq("company_id", auth.companyId),
+      supabase.from("staff_calendar_events").select("id,user_id,starts_at,ends_at,title,event_type",{count:"exact"})
+        .eq("company_id",auth.companyId).in("branch_id",branchIds).lt("starts_at",startOfNextDay).gt("ends_at",startOfDay),
     ]);
 
     if (techniciansResult.error) {
@@ -244,6 +243,7 @@ export async function GET(
     if (technicianScopesResult.error) throw new Error(`Unable to load technician depot scopes: ${technicianScopesResult.error.message}`);
     if (technicianAccessResult.error) throw new Error(`Unable to load technician depot access: ${technicianAccessResult.error.message}`);
 
+    if(staffEventsResult.error) throw new Error(`Unable to load staff availability: ${staffEventsResult.error.message}`);
     const selectedDepotIds = new Set(auth.activeBranchId ? [auth.activeBranchId] : auth.accessibleOperationalBranchIds);
     const extraAccess = new Map<string, Set<string>>();
     for (const row of technicianAccessResult.data ?? []) {
@@ -261,67 +261,47 @@ export async function GET(
       if (home && selectedDepotIds.has(home)) { visibleTechnicianIds.add(userId); continue; }
       if (scope === "selected" && [...(extraAccess.get(userId) ?? [])].some((id) => selectedDepotIds.has(id))) visibleTechnicianIds.add(userId);
     }
-    const visibleTechnicians = (techniciansResult.data ?? []).filter((row) => visibleTechnicianIds.has(String(row.user_id)));
+    const scopesByUser=new Map((technicianScopesResult.data??[]).map(row=>[String(row.user_id),row]));
+    const visibleTechnicians = (techniciansResult.data ?? []).filter((row) => visibleTechnicianIds.has(String(row.user_id))).map(row=>({
+      ...row, eligibleBranchIds:branchIds.filter(branch=>canReceiveJob(branch,scopesByUser.get(String(row.user_id))??null,[...(extraAccess.get(String(row.user_id))??[])]))
+    }));
 
+    const jobs=(jobsResult.data??[]).filter(row=>isOpenDispatchJob(row.status));
+    const booked:ReturnType<typeof bookingStates>={};
+    const admin=createSupabaseAdmin();
+    for(let i=0;i<jobs.length;i+=100){
+      const ids=jobs.slice(i,i+100).map(row=>String(row.id));
+      const {data,count,error}=await admin.from("job_assignments").select("job_id",{count:"exact"}).eq("company_id",auth.companyId).in("job_id",ids).or("assignment_status.is.null,assignment_status.not.in.(completed,cancelled)").limit(1000);
+      if(error)throw new Error("Unable to verify the booking queue.");
+      Object.assign(booked,bookingStates(ids,(data??[]) as {job_id:string}[],count));
+    }
     const assignmentRows = assignmentsResult.data ?? [];
-    const activeUserIds = Array.from(
-      new Set(assignmentRows.map((assignment) => assignment.user_id)),
-    );
-
-    const locationByUser = new Map<string, {
-      jobId: string;
-      latitude: number;
-      longitude: number;
-      capturedAt: string;
-      phase: "travel_start" | "arrival";
-    }>();
-
-    if (features.dispatchLocationEnabled && activeUserIds.length > 0) {
-      const { data: travelRows, error: travelError } = await supabase
-        .from("job_travel_sessions")
-        .select(`
-          job_id,
-          technician_user_id,
-          started_at,
-          arrived_at,
-          start_latitude,
-          start_longitude,
-          end_latitude,
-          end_longitude
-        `)
-        .eq("company_id", auth.companyId)
-        .in("technician_user_id", activeUserIds)
-        .gte("started_at", startOfDay)
-        .order("started_at", { ascending: false });
-
-      if (travelError) {
-        throw new Error(`Unable to load technician locations: ${travelError.message}`);
-      }
-
-      for (const row of travelRows ?? []) {
-        if (locationByUser.has(row.technician_user_id)) continue;
-
-        const hasArrival =
-          row.end_latitude !== null && row.end_longitude !== null;
-        const latitude = hasArrival ? row.end_latitude : row.start_latitude;
-        const longitude = hasArrival ? row.end_longitude : row.start_longitude;
-        const capturedAt = hasArrival ? row.arrived_at : row.started_at;
-
-        if (latitude === null || longitude === null || !capturedAt) continue;
-
-        locationByUser.set(row.technician_user_id, {
-          jobId: row.job_id,
-          latitude: Number(latitude),
-          longitude: Number(longitude),
-          capturedAt,
-          phase: hasArrival ? "arrival" : "travel_start",
-        });
+    type GPS={jobId:string;latitude:number;longitude:number;capturedAt:string;phase:"travel_start"|"arrival"};
+    const locationByJobUser=new Map<string,GPS>();
+    const liveRows=assignmentRows.filter(row=>["travelling","in_progress"].includes(String(row.assignment_status)));
+    if(features.dispatchLocationEnabled&&features.gpsEnabled&&Date.now()>=Date.parse(startOfDay)&&Date.now()<Date.parse(startOfNextDay)){
+      // Bound the URL size. Return locations only for a loaded job/engineer pair, never another customer's booking.
+      for(let i=0;i<liveRows.length;i+=60){
+        const group=liveRows.slice(i,i+60);
+        const pairs=new Set(group.map(row=>`${row.job_id}:${row.user_id}`));
+        const {data:travelRows,error:travelError}=await supabase.from("job_travel_sessions").select("job_id,technician_user_id,started_at,arrived_at,start_latitude,start_longitude,end_latitude,end_longitude")
+          .eq("company_id",auth.companyId).in("technician_user_id",[...new Set(group.map(row=>row.user_id))]).in("job_id",[...new Set(group.map(row=>row.job_id))])
+          .gte("started_at",startOfDay).lt("started_at",startOfNextDay).order("started_at",{ascending:false}).limit(1000);
+        if(travelError)throw new Error("Unable to load technician locations.");
+        for(const row of travelRows??[]){
+          const key=`${row.job_id}:${row.technician_user_id}`;
+          if(!pairs.has(key)||locationByJobUser.has(key))continue;
+          const arrived=row.end_latitude!==null&&row.end_longitude!==null;
+          const lat=arrived?row.end_latitude:row.start_latitude,lon=arrived?row.end_longitude:row.start_longitude,capturedAt=arrived?row.arrived_at:row.started_at;
+          if(lat===null||lon===null||!capturedAt||!Number.isFinite(Number(lat))||!Number.isFinite(Number(lon))||Math.abs(Number(lat))>90||Math.abs(Number(lon))>180)continue;
+          locationByJobUser.set(key,{jobId:String(row.job_id),latitude:Number(lat),longitude:Number(lon),capturedAt:String(capturedAt),phase:arrived?"arrival":"travel_start"});
+        }
       }
     }
 
     const assignmentsWithLocation = assignmentRows.map((assignment) => ({
       ...assignment,
-      last_location: locationByUser.get(assignment.user_id) ?? null,
+      last_location: ["travelling","in_progress"].includes(String(assignment.assignment_status)) ? locationByJobUser.get(`${assignment.job_id}:${assignment.user_id}`) ?? null : null,
     }));
 
     return NextResponse.json(
@@ -329,7 +309,8 @@ export async function GET(
         date: selectedDate,
         technicians:
           visibleTechnicians,
-        jobs: jobsResult.data ?? [],
+        jobs, bookingStates:booked, jobCount:jobsResult.count, assignmentCount:assignmentsResult.count,
+        companyId:auth.companyId, branchId:auth.activeBranchId, eventCount:staffEventsResult.count, events:staffEventsResult.data??[],rangeStart:startOfDay,rangeEnd:startOfNextDay,canManage,
         assignments:
           assignmentsWithLocation,
         fieldOperations: features,
@@ -360,562 +341,98 @@ export async function GET(
   }
 }
 
-export async function POST(
-  request: NextRequest,
-) {
-  const moduleGate = await requireApiModule("dispatch");
-  if (moduleGate) return moduleGate;
-
+const deny = (error:string,status:number)=>NextResponse.json({error},{status});
+function asText(value:unknown){return typeof value==="string"?value.trim():"";}
+type WriteBody={scope?:{companyId?:unknown;branchId?:unknown};jobId?:unknown;userId?:unknown;scheduledStart?:unknown;scheduledEnd?:unknown;notes?:unknown;assignmentId?:unknown;expected?:BookingVersion;action?:unknown};
+async function writeDispatch(request:NextRequest,create:boolean) {
+  const gate=await requireApiModule("dispatch");if(gate)return gate;
   try {
-    const auth =
-      await getAuthenticatedUserContext();
-
-    if (!auth) {
-      return NextResponse.json(
-        {
-          error: "Unauthorised",
-        },
-        {
-          status: 401,
-        },
-      );
+    const auth=await getAuthenticatedUserContext();
+    if(!auth)return deny("Unauthorised",401);
+    if(!canManageDispatch(auth.permissions)||["technician","apprentice","read_only"].includes(auth.role)||auth.operationsScope==="own_jobs")
+      return deny("You do not have permission to manage dispatch bookings.",403);
+    const branchIds=auth.activeBranchId?[auth.activeBranchId]:auth.accessibleOperationalBranchIds;
+    if(!branchIds.length)return deny("No operational depot is available.",403);
+    const supabase=await createSupabaseServerClient();
+    const admin=createSupabaseAdmin();
+    let body:WriteBody;
+    try{body=await request.json();if(!body||typeof body!=="object")return deny("Invalid booking request.",400);}catch{return deny("Invalid booking request.",400);}
+    if(body.scope?.companyId!==auth.companyId||body.scope?.branchId!==auth.activeBranchId)return deny("The company or depot changed. Reopen Dispatch before continuing.",409);
+    const cancel=!create&&body.action==="cancel";
+    if(!create&&!cancel&&body.action!=="edit")return deny("Invalid booking action.",400);
+    const assignmentId=asText(body.assignmentId);
+    let existing: {id:string;job_id:string;user_id:string;branch_id:string;scheduled_start:string;scheduled_end:string;assignment_status:string;updated_at:string|null;notes:string|null}|null=null;
+    if(!create){
+      if(!assignmentId||!body.expected||typeof body.expected!=="object")return deny("Booking ID and current version are required.",400);
+      const result=await supabase.from("job_assignments").select("id,job_id,user_id,branch_id,scheduled_start,scheduled_end,assignment_status,updated_at,notes").eq("company_id",auth.companyId).in("branch_id",branchIds).eq("id",assignmentId).maybeSingle();
+      if(result.error)throw new Error(result.error.message);
+      if(!result.data)return deny("This booking is no longer available in the selected depot.",404);
+      existing=result.data;
+      // Assigning through the fetched row avoids using a different visit for the same job.
+      if(!existing||!isPlannedBooking(existing.assignment_status)||!sameBookingVersion(existing,body.expected))
+        return deny("This booking changed or has already started. Refresh before editing.",409);
     }
-
-    if (
-      !canManageDispatch(
-        auth.permissions,
-      )
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "You do not have permission to schedule jobs.",
-        },
-        {
-          status: 403,
-        },
-      );
+    const jobId=create?asText(body.jobId):existing!.job_id;
+    if(!jobId)return deny("Select a job.",400);
+    const jobResult=await supabase.from("jobs").select("id,status,branch_id").eq("company_id",auth.companyId).in("branch_id",branchIds).eq("id",jobId).maybeSingle();
+    if(jobResult.error)throw new Error(jobResult.error.message);
+    if(!jobResult.data)return deny("The job is not available in the selected depot.",404);
+    const branchId=String(jobResult.data.branch_id??"");
+    if(!branchId||!branchIds.includes(branchId)||existing&&existing.branch_id!==branchId)return deny("The booking and job depot do not match.",409);
+    if(!cancel&&!isOpenDispatchJob(jobResult.data.status))return deny("Closed jobs cannot be scheduled.",409);
+    if(cancel&&existing){
+      // Keep an audit trail instead of deleting the row or clearing a legacy engineer field.
+      let query=supabase.from("job_assignments").update({assignment_status:"cancelled",updated_at:new Date().toISOString()}).eq("id",existing.id).eq("company_id",auth.companyId).eq("branch_id",branchId).eq("user_id",existing.user_id).eq("scheduled_start",existing.scheduled_start).eq("scheduled_end",existing.scheduled_end).eq("assignment_status",existing.assignment_status);
+      query=existing.updated_at?query.eq("updated_at",existing.updated_at):query.is("updated_at",null);
+      const {data,error}=await query.select("id").maybeSingle();
+      if(error)throw new Error(error.message);
+      if(!data)return deny("This booking changed. Refresh before cancelling.",409);
+      return NextResponse.json({success:true,message:"Booking cancelled."});
     }
-
-    const supabase =
-      await createSupabaseServerClient();
-
-    const body =
-      (await request.json()) as
-        AssignmentPayload;
-
-    const jobId =
-      body.jobId?.trim() ?? "";
-
-    const userId =
-      body.userId?.trim() ?? "";
-
-    const scheduledStart =
-      body.scheduledStart?.trim() ?? "";
-
-    const scheduledEnd =
-      body.scheduledEnd?.trim() ?? "";
-
-    const notes =
-      body.notes?.trim() || null;
-
-    if (!jobId) {
-      return NextResponse.json(
-        {
-          error: "Select a job.",
-        },
-        {
-          status: 400,
-        },
-      );
-    }
-
-    if (!userId) {
-      return NextResponse.json(
-        {
-          error: "Select a technician.",
-        },
-        {
-          status: 400,
-        },
-      );
-    }
-
-    if (
-      !scheduledStart ||
-      !scheduledEnd
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Enter the scheduled start and finish times.",
-        },
-        {
-          status: 400,
-        },
-      );
-    }
-
-    const startDate = new Date(
-      scheduledStart,
-    );
-
-    const endDate = new Date(
-      scheduledEnd,
-    );
-
-    if (
-      Number.isNaN(
-        startDate.getTime(),
-      ) ||
-      Number.isNaN(
-        endDate.getTime(),
-      )
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Enter a valid schedule.",
-        },
-        {
-          status: 400,
-        },
-      );
-    }
-
-    if (endDate <= startDate) {
-      return NextResponse.json(
-        {
-          error:
-            "The scheduled finish must be after the start.",
-        },
-        {
-          status: 400,
-        },
-      );
-    }
-
-    const [
-      technicianResult,
-      jobResult,
-      existingAssignmentResult,
-    ] = await Promise.all([
-      supabase
-        .from(
-          "company_member_profiles",
-        )
-        .select(`
-          user_id,
-          full_name,
-          is_active
-        `)
-        .eq(
-          "company_id",
-          auth.companyId,
-        )
-        .eq("user_id", userId)
-        .maybeSingle(),
-
-      supabase
-        .from("jobs")
-        .select(`
-          id,
-          job_number
-        `)
-        .eq("id", jobId)
-        .eq(
-          "company_id",
-          auth.companyId,
-        )
-        .maybeSingle(),
-
-      supabase
-        .from(
-          "job_assignments",
-        )
-        .select(`
-          id,
-          job_id
-        `)
-        .eq("job_id", jobId)
-        .eq(
-          "company_id",
-          auth.companyId,
-        )
-        .neq(
-          "assignment_status",
-          "cancelled",
-        )
-        .limit(1)
-        .maybeSingle(),
+    const userId=asText(body.userId),start=asText(body.scheduledStart),end=asText(body.scheduledEnd);
+    const notes=typeof body.notes==="string"?body.notes:null;
+    if(!userId||!validBookingWindow(start,end))return deny("Select an engineer and a valid booking of up to seven days.",400);
+    if(notes!==null&&notes.length>5000)return deny("Notes must be 5,000 characters or fewer.",400);
+    const scheduledStart=new Date(start).toISOString(),scheduledEnd=new Date(end).toISOString();
+    // Service-role queries are read-only, after office permission and accessible job/depot checks.
+    // They check membership and clashes across depots without exposing other bookings or leave details.
+    const [membership,profile,scope,extra,jobBooking]=await Promise.all([
+      admin.from("company_members").select("user_id").eq("company_id",auth.companyId).eq("user_id",userId).eq("is_active",true).maybeSingle(),
+      admin.from("company_member_profiles").select("user_id").eq("company_id",auth.companyId).eq("user_id",userId).eq("is_active",true).maybeSingle(),
+      admin.from("company_member_branch_scopes").select("home_branch_id,operations_scope").eq("company_id",auth.companyId).eq("user_id",userId).maybeSingle(),
+      admin.from("company_member_branch_access").select("branch_id").eq("company_id",auth.companyId).eq("user_id",userId),
+      create?admin.from("job_assignments").select("id").eq("company_id",auth.companyId).eq("job_id",jobId).or("assignment_status.is.null,assignment_status.not.in.(completed,cancelled)").limit(1):Promise.resolve({data:[],error:null})
     ]);
-
-    if (
-      technicianResult.error
-    ) {
-      throw new Error(
-        technicianResult.error.message,
-      );
+    const error=membership.error||profile.error||scope.error||extra.error||jobBooking.error;
+    if(error)throw new Error("Unable to verify engineer or existing appointments.");
+    if(!membership.data||!profile.data||!canReceiveJob(branchId,scope.data,(extra.data??[]).map(row=>String(row.branch_id))))return deny("That engineer is not available in the job's depot.",403);
+    if(create&&jobBooking.data?.length)return deny("This job already has an active booking. Open the existing appointment or use Calendar for an additional visit.",409);
+    let clash=admin.from("job_assignments").select("id").eq("company_id",auth.companyId).eq("user_id",userId).neq("assignment_status","cancelled").lt("scheduled_start",scheduledEnd).gt("scheduled_end",scheduledStart);
+    if(existing)clash=clash.neq("id",existing.id);
+    const [bookings,events]=await Promise.all([clash.limit(1),admin.from("staff_calendar_events").select("id").eq("company_id",auth.companyId).eq("user_id",userId).lt("starts_at",scheduledEnd).gt("ends_at",scheduledStart).limit(1)]);
+    if(bookings.error||events.error)throw new Error("Unable to check the engineer's schedule.");
+    if(bookings.data?.length||events.data?.length)return NextResponse.json({error:"The engineer has another booking or an unavailable period at this time. Choose a different time or engineer.",code:"schedule_clash"},{status:409});
+    const now=new Date().toISOString();
+    if(create){
+      const result=await supabase.from("job_assignments").insert({company_id:auth.companyId,branch_id:branchId,job_id:jobId,user_id:userId,scheduled_start:scheduledStart,scheduled_end:scheduledEnd,assignment_status:"scheduled",notes,created_by:auth.userId,created_at:now,updated_at:now}).select("id").single();
+      if(result.error)throw new Error(result.error.message);
+      return NextResponse.json({success:true,assignmentId:result.data.id,message:"Job booked."},{status:201});
     }
-
-    if (
-      !technicianResult.data ||
-      technicianResult.data
-        .is_active !== true
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "The selected technician is unavailable in the active company.",
-        },
-        {
-          status: 400,
-        },
-      );
-    }
-
-    if (jobResult.error) {
-      throw new Error(
-        jobResult.error.message,
-      );
-    }
-
-    if (!jobResult.data) {
-      return NextResponse.json(
-        {
-          error:
-            "The selected job could not be found in the active company.",
-        },
-        {
-          status: 404,
-        },
-      );
-    }
-
-    if (
-      existingAssignmentResult.error
-    ) {
-      throw new Error(
-        existingAssignmentResult
-          .error.message,
-      );
-    }
-
-    const now =
-      new Date().toISOString();
-
-    let assignmentId: string;
-    let message: string;
-
-    if (
-      existingAssignmentResult.data
-    ) {
-      const {
-        data,
-        error,
-      } = await supabase
-        .from(
-          "job_assignments",
-        )
-        .update({
-          user_id: userId,
-          scheduled_start:
-            startDate.toISOString(),
-          scheduled_end:
-            endDate.toISOString(),
-          assignment_status:
-            "scheduled",
-          notes,
-          updated_at: now,
-        })
-        .eq(
-          "id",
-          existingAssignmentResult
-            .data.id,
-        )
-        .eq(
-          "company_id",
-          auth.companyId,
-        )
-        .select("id")
-        .single();
-
-      if (error) {
-        throw new Error(
-          error.message,
-        );
-      }
-
-      assignmentId = data.id;
-      message =
-        "Job assignment updated.";
-    } else {
-      const {
-        data,
-        error,
-      } = await supabase
-        .from(
-          "job_assignments",
-        )
-        .insert({
-          company_id:
-            auth.companyId,
-          job_id: jobId,
-          user_id: userId,
-          scheduled_start:
-            startDate.toISOString(),
-          scheduled_end:
-            endDate.toISOString(),
-          assignment_status:
-            "scheduled",
-          notes,
-          created_by:
-            auth.userId,
-          created_at: now,
-          updated_at: now,
-        })
-        .select("id")
-        .single();
-
-      if (error) {
-        throw new Error(
-          error.message,
-        );
-      }
-
-      assignmentId = data.id;
-      message =
-        "Job scheduled successfully.";
-    }
-
-    const {
-      error: jobUpdateError,
-    } = await supabase
-      .from("jobs")
-      .update({
-        engineer_name:
-          technicianResult.data
-            .full_name,
-        updated_at: now,
-      })
-      .eq("id", jobId)
-      .eq(
-        "company_id",
-        auth.companyId,
-      );
-
-    if (jobUpdateError) {
-      console.error(
-        "Assignment saved but job engineer could not be updated:",
-        jobUpdateError,
-      );
-
-      return NextResponse.json(
-        {
-          success: true,
-          assignmentId,
-          message:
-            `${message} The job was scheduled, but the engineer name on the office job card could not be updated.`,
-        },
-        {
-          status: 200,
-        },
-      );
-    }
-
-    return NextResponse.json(
-      {
-        success: true,
-        assignmentId,
-        message,
-      },
-      {
-        headers: {
-          "Cache-Control": "no-store",
-        },
-      },
-    );
-  } catch (error: unknown) {
-    console.error(
-      "Unable to schedule job:",
-      error,
-    );
-
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unable to schedule job.",
-      },
-      {
-        status: 500,
-      },
-    );
+    // Compare the precise selected assignment; do not reset confirmed work to scheduled or modify the legacy job engineer field.
+    let query=supabase.from("job_assignments").update({user_id:userId,scheduled_start:scheduledStart,scheduled_end:scheduledEnd,notes:notes===null?existing!.notes:notes,updated_at:now})
+      .eq("company_id",auth.companyId).eq("branch_id",branchId).eq("id",existing!.id).eq("user_id",existing!.user_id).eq("scheduled_start",existing!.scheduled_start).eq("scheduled_end",existing!.scheduled_end).eq("assignment_status",existing!.assignment_status);
+    query=existing!.updated_at?query.eq("updated_at",existing!.updated_at):query.is("updated_at",null);
+    const result=await query.select("id").maybeSingle();if(result.error)throw new Error(result.error.message);
+    if(!result.data)return deny("The booking changed. Refresh before editing.",409);
+    return NextResponse.json({success:true,message:"Booking updated."});
+  }catch(error){
+    console.error("Dispatch write failed:",error);
+    return deny("Unable to save the booking. Refresh and review before trying again.",500);
   }
 }
-
-export async function DELETE(
-  request: NextRequest,
-) {
-  const moduleGate = await requireApiModule("dispatch");
-  if (moduleGate) return moduleGate;
-
-  try {
-    const auth =
-      await getAuthenticatedUserContext();
-
-    if (!auth) {
-      return NextResponse.json(
-        {
-          error: "Unauthorised",
-        },
-        {
-          status: 401,
-        },
-      );
-    }
-
-    if (
-      !canManageDispatch(
-        auth.permissions,
-      )
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "You do not have permission to remove scheduled jobs.",
-        },
-        {
-          status: 403,
-        },
-      );
-    }
-
-    const supabase =
-      await createSupabaseServerClient();
-
-    const assignmentId =
-      request.nextUrl.searchParams
-        .get("assignmentId")
-        ?.trim() ?? "";
-
-    if (!assignmentId) {
-      return NextResponse.json(
-        {
-          error:
-            "Assignment ID is required.",
-        },
-        {
-          status: 400,
-        },
-      );
-    }
-
-    const {
-      data: assignment,
-      error: loadError,
-    } = await supabase
-      .from("job_assignments")
-      .select(`
-        id,
-        job_id
-      `)
-      .eq("id", assignmentId)
-      .eq(
-        "company_id",
-        auth.companyId,
-      )
-      .maybeSingle();
-
-    if (loadError) {
-      throw new Error(
-        loadError.message,
-      );
-    }
-
-    if (!assignment) {
-      return NextResponse.json(
-        {
-          error:
-            "The assignment could not be found in the active company.",
-        },
-        {
-          status: 404,
-        },
-      );
-    }
-
-    const {
-      error: deleteError,
-    } = await supabase
-      .from("job_assignments")
-      .delete()
-      .eq("id", assignmentId)
-      .eq(
-        "company_id",
-        auth.companyId,
-      );
-
-    if (deleteError) {
-      throw new Error(
-        deleteError.message,
-      );
-    }
-
-    const {
-      error: jobUpdateError,
-    } = await supabase
-      .from("jobs")
-      .update({
-        engineer_name: null,
-        updated_at:
-          new Date().toISOString(),
-      })
-      .eq("id", assignment.job_id)
-      .eq(
-        "company_id",
-        auth.companyId,
-      );
-
-    if (jobUpdateError) {
-      console.error(
-        "Assignment removed but job engineer could not be cleared:",
-        jobUpdateError,
-      );
-    }
-
-    return NextResponse.json(
-      {
-        success: true,
-        message:
-          "Job removed from the schedule.",
-      },
-      {
-        headers: {
-          "Cache-Control": "no-store",
-        },
-      },
-    );
-  } catch (error: unknown) {
-    console.error(
-      "Unable to remove assignment:",
-      error,
-    );
-
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unable to remove assignment.",
-      },
-      {
-        status: 500,
-      },
-    );
-  }
-}
+export async function POST(request:NextRequest){return writeDispatch(request,true);}
+export async function PATCH(request:NextRequest){return writeDispatch(request,false);}
+export async function DELETE(){return deny("Use the current Dispatch booking cancellation action.",405);}
 
 function getLocalDate() {
   const date = new Date();
@@ -965,10 +482,3 @@ function getDateInputValue(
   return `${year}-${month}-${day}`;
 }
 
-function isValidDateInput(
-  value: string,
-) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(
-    value,
-  );
-}

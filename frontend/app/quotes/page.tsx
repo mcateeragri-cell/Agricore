@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { getActiveCompany } from "@/lib/client/active-company";
-import Card from "../../Components/ui/Card";
+import { ArrowRight, Plus } from "lucide-react";
+import { RegisterControls, RegisterPager, registerControl } from "@/Components/ui/RegisterControls";
+import { matchesRegisterSearch, pageWindow, quoteMatchesView, quoteRegisterScope, quoteViews, registerScopeLabel, scopedRegisterHref, type QuoteView } from "@/lib/commercial/worklist";
 import WorkspaceHeader from "../../Components/ui/WorkspaceHeader";
 import { useRegionalFormatters } from "@/lib/client/use-regional-formatters";
 
@@ -56,34 +57,6 @@ type Machine = {
   registration_number?: string | null;
   serial_number?: string | null;
 };
-
-const statusOptions: Array<{ value: "all" | QuoteStatus; label: string }> = [
-  { value: "all", label: "All Quotes" },
-  { value: "draft", label: "Draft" },
-  { value: "sent", label: "Sent" },
-  { value: "viewed", label: "Viewed" },
-  { value: "accepted", label: "Accepted" },
-  { value: "rejected", label: "Rejected" },
-  { value: "expired", label: "Expired" },
-  { value: "converted", label: "Converted" },
-];
-
-function formatCurrency(value: number | string | null) {
-  return new Intl.NumberFormat("en-GB", {
-    style: "currency",
-    currency: "GBP",
-  }).format(Number(value ?? 0));
-}
-
-function formatDate(value: string | null) {
-  if (!value) return "—";
-
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(`${value}T00:00:00`));
-}
 
 function getCustomerName(customer?: Customer) {
   if (!customer) return "Unknown customer";
@@ -147,13 +120,23 @@ function formatStatus(status: QuoteStatus) {
 }
 
 export default function QuotesPage() {
-  const searchParams = useSearchParams();
-  const requestedScope = searchParams.get("scope") ?? "";
+  return <Suspense fallback={<p className="p-6 text-sm">Loading quotes…</p>}><QuoteRoute/></Suspense>;
+}
+function QuoteRoute(){const params=useSearchParams();const requestedScope=params.get("scope")??"";const view=quoteViews.find(v=>v.value===params.get("view"))?.value??"active";return <QuoteRegister key={`${requestedScope}:${view}`} requestedScope={requestedScope} initialView={view}/>;
+}
+
+function QuoteRegister({requestedScope,initialView}: {requestedScope:string;initialView:QuoteView}) {
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [customers, setCustomers] = useState<Record<string, Customer>>({});
   const [machines, setMachines] = useState<Record<string, Machine>>({});
   const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | QuoteStatus>("all");
+  const [statusFilter, setStatusFilter] = useState<QuoteView>(initialView);
+  const [scope, setScope] = useState(requestedScope);
+  const [canCreate, setCanCreate] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
+  const [sort, setSort] = useState("newest");
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const { money, date } = useRegionalFormatters();
@@ -165,31 +148,33 @@ export default function QuotesPage() {
     setErrorMessage("");
 
     try {
-      const activeCompany = await getActiveCompany();
+      setCanCreate(false);
+      setQuotes([]);
+      setCustomers({});
+      setMachines({});
+      setTotalCount(null);
       const contextResponse = await fetch("/api/auth/company-context", { cache: "no-store" });
       const context = await contextResponse.json();
-      const role = context?.user?.role as string | undefined;
-      const roleScope = role === "service_manager" ? "service" : ["sales_manager","salesperson"].includes(role || "") ? "machinery_sale" : ["parts_manager","parts_advisor"].includes(role || "") ? "parts" : "";
-      const effectiveScope = roleScope || requestedScope;
-
-    const { data: quoteData, error: quoteError } = await supabase
-      .from("quotes")
-      .select(
+      if (!contextResponse.ok || !context?.activeCompany?.id || !context?.user?.id) throw new Error(context?.error ?? "Unable to load the active company.");
+      const activeCompany = context.activeCompany;
+      const role = String(context.user.role ?? "");
+      const effectiveRole = ["super_admin", "platform_admin"].includes(context.user.platformRole) ? "company_admin" : role;
+      const effectiveScope = quoteRegisterScope(effectiveRole, requestedScope);
+      if (effectiveScope === "none") throw new Error("You do not have access to this quote register.");
+      setScope(effectiveScope);
+      setCanCreate(effectiveRole !== "read_only" && (effectiveRole === "company_admin" || effectiveRole === "administrator" || context.user.permissions?.includes("quotes.manage")));
+      let query = supabase.from("quotes").select(
         "id, quote_number, customer_id, machine_id, converted_job_id, status, title, quote_date, expiry_date, subtotal, vat_total, total, revision_number, created_at, commercial_type, created_by",
-      )
-      .eq("company_id", activeCompany.id)
-      .order("created_at", { ascending: false });
-
-    if (quoteError) {
-      console.error("Unable to load quotes:", quoteError);
-      setErrorMessage(quoteError.message);
-      setQuotes([]);
-      setLoading(false);
-      return;
-    }
-
-    const loadedQuotes = (quoteData ?? []) as Quote[];
-    setQuotes(loadedQuotes);
+        { count: "exact" },
+      ).eq("company_id", activeCompany.id);
+      if (effectiveScope !== "all") query = query.eq("commercial_type", effectiveScope);
+      if (role === "salesperson" && effectiveRole === role) query = query.eq("created_by", context.user.id);
+      const { data: quoteData, error: quoteError, count } = await query.order("created_at", { ascending: false }).order("id", { ascending: false });
+      if (quoteError) throw new Error(quoteError.message);
+      const loadedQuotes = (quoteData ?? []) as Quote[];
+      setQuotes(loadedQuotes);
+      setTotalCount(count);
+      setPage(1);
 
     const customerIds = Array.from(
       new Set(loadedQuotes.map((quote) => quote.customer_id).filter(Boolean)),
@@ -251,266 +236,63 @@ export default function QuotesPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [requestedScope]);
 
   useEffect(() => {
     void loadQuotes();
   }, [loadQuotes]);
 
   const filteredQuotes = useMemo(() => {
-    const search = searchTerm.trim().toLowerCase();
-
-    return quotes.filter((quote) => {
-      if (statusFilter !== "all" && quote.status !== statusFilter) {
-        return false;
-      }
-
-      if (!search) return true;
-
-      const customerName = getCustomerName(customers[quote.customer_id]);
-      const machineName = quote.machine_id
-        ? getMachineName(machines[quote.machine_id])
-        : "";
-
-      return [
-        quote.quote_number,
-        quote.title,
-        customerName,
-        machineName,
-        quote.status,
-      ].some((value) => value?.toLowerCase().includes(search));
-    });
-  }, [customers, machines, quotes, searchTerm, statusFilter]);
-
-  const draftCount = quotes.filter((quote) => quote.status === "draft").length;
-  const awaitingCount = quotes.filter((quote) =>
-    ["sent", "viewed"].includes(quote.status),
-  ).length;
-  const acceptedValue = quotes
-    .filter((quote) => quote.status === "accepted")
-    .reduce((total, quote) => total + Number(quote.total), 0);
-  const openValue = quotes
-    .filter((quote) =>
-      ["draft", "sent", "viewed", "accepted"].includes(quote.status),
-    )
-    .reduce((total, quote) => total + Number(quote.total), 0);
+    const rows = quotes.filter(quote => quoteMatchesView(quote.status, statusFilter) && matchesRegisterSearch(searchTerm, [
+      quote.quote_number, quote.title, getCustomerName(customers[quote.customer_id]), quote.machine_id ? getMachineName(machines[quote.machine_id]) : "", quote.status,
+    ]));
+    if (sort === "oldest") return rows.reverse();
+    if (sort === "value") return rows.sort((a,b) => Number(b.total) - Number(a.total));
+    if (sort === "customer") return rows.sort((a,b) => getCustomerName(customers[a.customer_id]).localeCompare(getCustomerName(customers[b.customer_id])));
+    return rows;
+  }, [quotes, customers, machines, searchTerm, statusFilter, sort]);
+  const window = pageWindow(filteredQuotes, page, pageSize);
+  const views = quoteViews.map(view => ({...view, count: quotes.filter(q => quoteMatchesView(q.status, view.value)).length}));
+  const draftCount = views.find(v => v.value === "draft")?.count ?? 0;
+  const awaitingCount = views.find(v => v.value === "awaiting")?.count ?? 0;
+  const acceptedValue = quotes.filter(q => q.status === "accepted").reduce((sum,q) => sum + Number(q.total ?? 0), 0);
+  const openValue = quotes.filter(q => quoteMatchesView(q.status, "active")).reduce((sum,q) => sum + Number(q.total ?? 0), 0);
+  function selectView(view: QuoteView) { setStatusFilter(view); setPage(1); }
 
   return (
-    <div className="w-full space-y-6 px-5 py-5 lg:px-7">
-      <WorkspaceHeader
-        eyebrow={requestedScope === "machinery_sale" ? "Machinery Sales" : requestedScope === "parts" ? "Parts" : requestedScope === "service" ? "Service" : "Sales & estimating"}
-        title="Quotes"
-        description="Create, track and convert customer quotations without making the estimating workflow feel heavy."
-        actions={
-          <Link
-            href={requestedScope ? `/quotes/new?scope=${requestedScope}` : "/quotes/new"}
-            className="inline-flex items-center justify-center rounded-xl bg-[var(--brand-strong)] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[var(--brand-hover)]"
-          >
-            + New quote
-          </Link>
-        }
-      />
-
-      {errorMessage && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          {errorMessage}
-        </div>
-      )}
-
-      <div className="ui-compact-metrics">
-        <Card>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Draft Quotes
-          </p>
-          <p className="mt-2 text-2xl font-bold text-slate-900">{draftCount}</p>
-        </Card>
-
-        <Card>
-          <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">
-            Awaiting Reply
-          </p>
-          <p className="mt-2 text-2xl font-bold text-blue-800">
-            {awaitingCount}
-          </p>
-        </Card>
-
-        <Card>
-          <p className="text-xs font-semibold uppercase tracking-wide text-green-700">
-            Accepted Value
-          </p>
-          <p className="mt-2 text-2xl font-bold text-green-800">
-            {formatCurrency(acceptedValue)}
-          </p>
-        </Card>
-
-        <Card>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Open Quote Value
-          </p>
-          <p className="mt-2 text-2xl font-bold text-[#103d2e]">
-            {formatCurrency(openValue)}
-          </p>
-        </Card>
+    <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-5 sm:px-6 lg:px-8">
+      <WorkspaceHeader title="Quotes" eyebrow={registerScopeLabel(scope)} description="Track estimates from draft to acceptance and conversion." actions={canCreate ? <Link href={scopedRegisterHref("/quotes/new", scope)} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-[#103d2e] px-4 py-2 text-sm font-semibold text-white"><Plus size={18}/> New quote</Link> : undefined}/>
+      {errorMessage && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{errorMessage}</p>}
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        {([{label:"Draft quotes", value:String(draftCount), view:"draft"}, {label:"Awaiting response",value:String(awaitingCount),view:"awaiting"}, {label:"Accepted value",value:formatCurrency(acceptedValue),view:"accepted"}, {label:"Active quote value",value:formatCurrency(openValue),view:"active"}] as const).map(metric => <button key={metric.view} type="button" onClick={() => selectView(metric.view)} aria-pressed={statusFilter === metric.view} className={`rounded-xl border bg-[var(--surface-raised)] p-4 text-left transition hover:bg-[var(--surface-muted)] ${statusFilter === metric.view ? "border-emerald-600 ring-1 ring-emerald-600" : "border-[var(--border)]"}`}><p className="text-xs font-semibold text-[var(--text-secondary)]">{metric.label}</p><p className="mt-2 text-xl font-bold tabular-nums text-[var(--text-primary)] sm:text-2xl">{loading ? "–" : metric.value}</p></button>)}
       </div>
-
-      <Card>
-        <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">All Quotes</h2>
-            <p className="text-sm text-slate-500">
-              Search by quote number, customer, machine or title.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void loadQuotes()}
-            disabled={loading}
-            className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-          >
-            {loading ? "Refreshing..." : "Refresh"}
-          </button>
-        </div>
-
-        <div className="mt-5 grid gap-3 lg:grid-cols-[minmax(0,1fr)_220px]">
-          <input
-            type="search"
-            value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
-            placeholder="Search quotes..."
-            className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none transition focus:border-green-700 focus:ring-2 focus:ring-green-100"
-          />
-
-          <select
-            value={statusFilter}
-            onChange={(event) =>
-              setStatusFilter(event.target.value as "all" | QuoteStatus)
-            }
-            className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none transition focus:border-green-700 focus:ring-2 focus:ring-green-100"
-          >
-            {statusOptions.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="mt-5 overflow-x-auto">
-          {loading ? (
-            <div className="py-12 text-center text-sm text-slate-500">
-              Loading quotes...
-            </div>
-          ) : filteredQuotes.length === 0 ? (
-            <div className="py-12 text-center">
-              <p className="font-semibold text-slate-700">No quotes found</p>
-              <p className="mt-1 text-sm text-slate-500">
-                Create a new quote or adjust your filters.
-              </p>
-            </div>
-          ) : (
-            <table className="ui-data-table min-w-full">
-              <thead>
-                <tr className="border-b border-slate-200 text-left">
-                  <th className="px-3 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Quote
-                  </th>
-                  <th className="px-3 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Customer
-                  </th>
-                  <th className="px-3 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Machine
-                  </th>
-                  <th className="px-3 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Date
-                  </th>
-                  <th className="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Total
-                  </th>
-                  <th className="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Status
-                  </th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {filteredQuotes.map((quote) => (
-                  <tr
-                    key={quote.id}
-                    className="border-b border-slate-100 transition hover:bg-slate-50"
-                  >
-                    <td className="px-3 py-4">
-                      <Link
-                        href={`/quotes/${quote.id}`}
-                        className="font-semibold text-[#103d2e] hover:underline"
-                      >
-                        {quote.quote_number || "Draft quote"}
-                      </Link>
-
-                      {quote.title && (
-                        <p className="mt-1 max-w-xs truncate text-xs text-slate-500">
-                          {quote.title}
-                        </p>
-                      )}
-
-                      {quote.revision_number > 1 && (
-                        <p className="mt-1 text-xs text-slate-400">
-                          Revision {quote.revision_number}
-                        </p>
-                      )}
-                    </td>
-
-                    <td className="px-3 py-4">
-                      <Link
-                        href={`/customers/${quote.customer_id}`}
-                        className="font-medium text-slate-900 hover:underline"
-                      >
-                        {getCustomerName(customers[quote.customer_id])}
-                      </Link>
-                    </td>
-
-                    <td className="px-3 py-4 text-sm text-slate-600">
-                      {quote.machine_id ? (
-                        <Link
-                          href={`/machines/${quote.machine_id}`}
-                          className="hover:text-[#103d2e] hover:underline"
-                        >
-                          {getMachineName(machines[quote.machine_id])}
-                        </Link>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-
-                    <td className="px-3 py-4 text-sm text-slate-600">
-                      {formatDate(quote.quote_date)}
-                      {quote.expiry_date && (
-                        <p className="mt-1 text-xs text-slate-400">
-                          Expires {formatDate(quote.expiry_date)}
-                        </p>
-                      )}
-                    </td>
-
-                    <td className="px-3 py-4 text-right font-semibold text-slate-900">
-                      {formatCurrency(quote.total)}
-                    </td>
-
-                    <td className="px-3 py-4 text-right">
-                      <span
-                        className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${getStatusClasses(
-                          quote.status,
-                        )}`}
-                      >
-                        {formatStatus(quote.status)}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </Card>
-    </div>
+      <section aria-label="Quote register" className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-raised)] shadow-sm">
+        <RegisterControls views={views} selected={statusFilter} onView={selectView} search={searchTerm} onSearch={value=>{setSearchTerm(value);setPage(1);}} loading={loading} onRefresh={()=>void loadQuotes()} placeholder="Find quote, customer or machine">
+          <select aria-label="Sort quotes" value={sort} onChange={e=>{setSort(e.target.value);setPage(1);}} className={registerControl}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="value">Highest value</option><option value="customer">Customer A–Z</option></select>
+          <button type="button" className={registerControl} onClick={()=>{selectView("all");setSearchTerm("");setSort("newest");}}>Clear</button>
+        </RegisterControls>
+        {!loading && totalCount !== null && totalCount > quotes.length && <p role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Showing the newest {quotes.length} of {totalCount} accessible quotes. Counts and values cover loaded quotes only.</p>}
+        {loading ? <p role="status" className="p-12 text-center text-[var(--text-secondary)]">Loading quotes…</p> : !window.rows.length ? <p className="p-12 text-center text-[var(--text-secondary)]">{errorMessage ? "No results available." : "No matching quotes. Change the filters or create a quote."}</p> :
+        <>
+          <div aria-hidden="true" className="hidden grid-cols-[minmax(0,1.3fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,.75fr)_24px] gap-3 bg-[var(--surface-muted)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)] xl:grid"><span>Quote / title</span><span>Customer / machine</span><span>Date / expiry</span><span>Total / status</span><span/></div>
+          <ul className="divide-y divide-[var(--border)]">
+            {window.rows.map(quote => <li key={quote.id}>
+              <Link prefetch={false} href={scopedRegisterHref(`/quotes/${quote.id}`,scope)} className="group grid gap-2 px-4 py-3.5 text-sm hover:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-emerald-600 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,.75fr)_24px] xl:items-center xl:gap-3">
+                <div className="min-w-0"><p className="font-bold text-[var(--text-primary)]">{quote.quote_number || "Draft quote"}</p><p className="mt-1 break-words text-[var(--text-secondary)]">{quote.title || "Untitled quote"}{quote.revision_number>1 ? ` · Rev ${quote.revision_number}` : ""}</p></div>
+                <div className="min-w-0"><p className="font-semibold break-words">{getCustomerName(customers[quote.customer_id])}</p><p className="mt-1 break-words text-[var(--text-secondary)]">{quote.machine_id ? getMachineName(machines[quote.machine_id]) : "No machine"}</p></div>
+                <div><p>{formatDate(quote.quote_date)}</p><p className="mt-1 text-xs text-[var(--text-secondary)]">Expires {formatDate(quote.expiry_date)}</p></div>
+                <div className="space-y-1"><p className="font-bold tabular-nums">{formatCurrency(quote.total)}</p><span className={`inline-flex rounded-md px-2 py-1 text-xs font-semibold ${getStatusClasses(quote.status)}`}>{formatStatus(quote.status)}</span></div><ArrowRight size={17} className="hidden text-[var(--text-muted)] xl:block"/>
+              </Link>
+              <div className="flex flex-wrap gap-4 px-4 pb-3 text-xs font-semibold text-[var(--text-secondary)]">
+                {customers[quote.customer_id] && <Link href={`/customers/${quote.customer_id}`} className="hover:underline">Customer record</Link>}
+                {quote.machine_id && machines[quote.machine_id] && <Link href={`/customers/${quote.customer_id}/machines/${quote.machine_id}`} className="hover:underline">Machine record</Link>}
+                {quote.converted_job_id && <Link href={`/jobs/${quote.converted_job_id}`} className="hover:underline">Open linked job</Link>}
+              </div>
+            </li>)}
+          </ul>
+          <RegisterPager page={window.currentPage} pages={window.pages} first={window.first} last={window.last} count={filteredQuotes.length} size={pageSize} onPage={setPage} onSize={n=>{setPageSize(n);setPage(1);}}/>
+        </>}
+      </section>
+    </main>
   );
 }

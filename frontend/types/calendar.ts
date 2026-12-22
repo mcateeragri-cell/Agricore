@@ -50,6 +50,7 @@ export type StaffCalendarEvent = {
 };
 
 export type CalendarResponse = {
+  canManage?: boolean;
   technicians: CalendarTechnician[];
   assignments: CalendarJobAssignment[];
   events: StaffCalendarEvent[];

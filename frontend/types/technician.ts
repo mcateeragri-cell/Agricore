@@ -35,6 +35,10 @@ export type TechnicianDashboardJob = {
 
 export type TechnicianDashboardResponse = {
   date: string;
+  companyId?: string;
+  teamView?: boolean;
+  totalAssignments?: number | null;
+  loadedAssignments?: number;
   technician: {
     id: string;
     fullName: string;

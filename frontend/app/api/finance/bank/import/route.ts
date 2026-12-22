@@ -1,23 +1,22 @@
+import { canManageCompanyBank } from "@/lib/finance/bank-access";
 import { parseStatement } from "@/lib/finance/statement-csv";
 import { requireApiModule } from "@/lib/modules/api-access";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUserContext } from "@/lib/auth/require-permission";
 import { createSupabaseAdmin } from "@/lib/payments/supabase-admin";
-import { canManageCompany, writePlatformAudit } from "@/lib/platform/core";
+import { writePlatformAudit } from "@/lib/platform/core";
 
 export const dynamic = "force-dynamic";
 
-function allowed(auth: NonNullable<Awaited<ReturnType<typeof getAuthenticatedUserContext>>>) {
-  return canManageCompany(auth) || auth.permissions.includes("settings.manage") || auth.permissions.includes("finance.manage");
-}
 export async function POST(request: NextRequest) {
   const moduleGate = await requireApiModule("financial_control");
   if (moduleGate) return moduleGate;
 
   const auth = await getAuthenticatedUserContext();
   if (!auth) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  if (!allowed(auth)) return NextResponse.json({ error: "Finance management permission is required." }, { status: 403 });
+  if (!canManageCompanyBank(auth)) return NextResponse.json({ error: "Finance management permission is required." }, { status: 403 });
 
+  if(request.headers.get("origin")!==request.nextUrl.origin)return NextResponse.json({error:"Invalid origin."},{status:403});
   const body = await request.json().catch(() => ({})); const bankAccountId = String(body.bank_account_id ?? "").trim(); const csv = String(body.csv ?? "");
   if (!bankAccountId || !csv.trim()) return NextResponse.json({ error: "Bank account and CSV data are required." }, { status: 400 });
   const admin = createSupabaseAdmin(); const { data: account, error: accountError } = await admin.from("finance_bank_accounts").select("id,currency_code").eq("company_id", auth.companyId).eq("id", bankAccountId).eq("active", true).maybeSingle();

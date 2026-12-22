@@ -52,6 +52,7 @@ type CompletionWizardProps = {
   completion: JobCompletion | null;
   saving: boolean;
   submitting: boolean;
+  submitBlocked?: boolean;
   error: string;
   photoCount: number;
   partsCount: number;
@@ -63,7 +64,7 @@ type CompletionWizardProps = {
   onSubmit: () => void;
 };
 
-const TOTAL_STEPS = 6;
+const TOTAL_STEPS = 3;
 
 export default function CompletionWizard({
   open,
@@ -72,6 +73,7 @@ export default function CompletionWizard({
   completion,
   saving,
   submitting,
+  submitBlocked=false,
   error,
   photoCount,
   partsCount,
@@ -85,45 +87,10 @@ export default function CompletionWizard({
   const busy = saving || submitting;
 
   const canContinue = useMemo(() => {
-    if (step === 1) {
-      return Boolean(
-        form.diagnosis.trim() &&
-          form.workCarriedOut.trim(),
-      );
-    }
-
-    if (step === 2) {
-      return (
-        form.photosChecked &&
-        form.partsChecked &&
-        form.labourChecked
-      );
-    }
-
-    if (step === 3) {
-      return (
-        form.machineTested &&
-        form.guardsFitted &&
-        form.areaLeftTidy
-      );
-    }
-
-    if (step === 4) {
-      return Boolean(
-        form.customerName.trim() &&
-          form.customerConfirmation,
-      );
-    }
-
-    if (step === 5) {
-      return Boolean(
-        form.signatureDataUrl ||
-          form.signatureStoragePath,
-      );
-    }
-
+    if(step===1)return Boolean(form.diagnosis.trim()&&form.workCarriedOut.trim()&&form.photosChecked&&form.partsChecked&&form.labourChecked);
+    if(step===2)return Boolean(form.machineTested&&form.guardsFitted&&form.areaLeftTidy&&form.customerName.trim()&&form.customerConfirmation);
     return true;
-  }, [form, step]);
+  },[form,step]);
 
   const canSubmit =
     Boolean(form.diagnosis.trim()) &&
@@ -148,14 +115,13 @@ export default function CompletionWizard({
   function updateForm(
     updates: Partial<CompletionForm>,
   ) {
-    onChange({
-      ...form,
-      ...updates,
-    });
+    const signedContentChanged = ["diagnosis","workCarriedOut","customerName","customerPosition"].some(key => key in updates && updates[key as keyof CompletionForm]!==form[key as keyof CompletionForm]);
+    onChange({...form,...updates,...(signedContentChanged?{signatureDataUrl:null,signatureStoragePath:null,customerConfirmation:false}:{})});
   }
 
   function goBack() {
     onStepChange(Math.max(1, step - 1));
+    document.getElementById("completion-scroll")?.scrollTo({top:0});
   }
 
   function goForward() {
@@ -166,6 +132,7 @@ export default function CompletionWizard({
     onStepChange(
       Math.min(TOTAL_STEPS, step + 1),
     );
+    document.getElementById("completion-scroll")?.scrollTo({top:0});
   }
 
   return (
@@ -175,7 +142,7 @@ export default function CompletionWizard({
       aria-modal="true"
       aria-label="Job completion wizard"
     >
-      <div className="flex max-h-[95vh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-w-2xl sm:rounded-3xl">
+      <div className="flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:max-w-2xl sm:rounded-3xl">
         <header className="border-b border-slate-200 bg-white px-5 py-4 sm:px-6">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -202,7 +169,7 @@ export default function CompletionWizard({
             </button>
           </div>
 
-          <div className="mt-4 grid grid-cols-6 gap-1.5">
+          <div className="mt-4 grid grid-cols-3 gap-1.5">
             {Array.from(
               { length: TOTAL_STEPS },
               (_, index) => {
@@ -224,7 +191,7 @@ export default function CompletionWizard({
           </div>
         </header>
 
-        <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
+        <div id="completion-scroll" className="flex-1 overflow-y-auto px-5 py-5 sm:px-6 sm:py-6">
           {completion?.status === "rejected" &&
           completion.rejectionReason ? (
             <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4">
@@ -244,53 +211,11 @@ export default function CompletionWizard({
             </div>
           ) : null}
 
-          {step === 1 ? (
-            <WorkDetailsStep
-              form={form}
-              onChange={updateForm}
-            />
-          ) : null}
-
-          {step === 2 ? (
-            <RecordsReviewStep
-              form={form}
-              photoCount={photoCount}
-              partsCount={partsCount}
-              labourCount={labourCount}
-              onChange={updateForm}
-            />
-          ) : null}
-
-          {step === 3 ? (
-            <SafetyChecklistStep
-              form={form}
-              onChange={updateForm}
-            />
-          ) : null}
-
-          {step === 4 ? (
-            <CustomerConfirmationStep
-              form={form}
-              onChange={updateForm}
-            />
-          ) : null}
-
-          {step === 5 ? (
-            <SignatureStep
-              form={form}
-              busy={busy}
-              onChange={updateForm}
-            />
-          ) : null}
-
-          {step === 6 ? (
-            <FinalReviewStep
-              form={form}
-              photoCount={photoCount}
-              partsCount={partsCount}
-              labourCount={labourCount}
-            />
-          ) : null}
+          <fieldset disabled={busy} className="min-w-0 space-y-6">
+            {step===1&&<><WorkDetailsStep form={form} onChange={updateForm}/><div className="border-t pt-5"><h3 className="mb-3 text-base font-bold text-slate-950">Review recorded work</h3><RecordsReviewStep form={form} photoCount={photoCount} partsCount={partsCount} labourCount={labourCount} onChange={updateForm}/></div></>}
+            {step===2&&<><SafetyChecklistStep form={form} onChange={updateForm}/><div className="border-t pt-5"><h3 className="mb-3 text-base font-bold text-slate-950">Customer confirmation</h3><CustomerConfirmationStep form={form} onChange={updateForm}/></div></>}
+            {step===3&&<><SignatureStep form={form} busy={busy} onChange={updateForm}/><div className="border-t pt-5"><h3 className="mb-3 text-base font-bold text-slate-950">Final review</h3><FinalReviewStep form={form} photoCount={photoCount} partsCount={partsCount} labourCount={labourCount}/></div></>}
+          </fieldset>
         </div>
 
         <footer className="border-t border-slate-200 bg-white px-5 py-4 sm:px-6">
@@ -330,7 +255,7 @@ export default function CompletionWizard({
               ) : (
                 <button
                   type="button"
-                  disabled={busy || !canSubmit}
+                  disabled={busy || !canSubmit || submitBlocked}
                   onClick={onSubmit}
                   className="min-h-12 flex-1 rounded-xl bg-emerald-600 px-4 font-bold text-white disabled:opacity-40"
                 >
@@ -348,6 +273,7 @@ export default function CompletionWizard({
             </p>
           ) : null}
 
+          {step===TOTAL_STEPS&&submitBlocked&&<p className="mt-3 text-center text-xs font-semibold text-amber-700">Refresh live records, resolve offline changes, stop the timer and save the checklist before submitting.</p>}
           {step === TOTAL_STEPS &&
           !canSubmit ? (
             <p className="mt-3 text-center text-xs font-semibold text-amber-700">
@@ -611,10 +537,7 @@ function SignatureStep({
         onChange={(signatureDataUrl) =>
           onChange({
             signatureDataUrl,
-            signatureStoragePath:
-              signatureDataUrl
-                ? null
-                : form.signatureStoragePath,
+            signatureStoragePath: null,
           })
         }
       />
@@ -940,21 +863,4 @@ function IntroText({
   );
 }
 
-function getStepTitle(step: number) {
-  switch (step) {
-    case 1:
-      return "Diagnosis and work";
-    case 2:
-      return "Records review";
-    case 3:
-      return "Technician checklist";
-    case 4:
-      return "Customer confirmation";
-    case 5:
-      return "Customer signature";
-    case 6:
-      return "Final review";
-    default:
-      return "Job completion";
-  }
-}
+function getStepTitle(step:number){return ["Diagnosis & records","Safety & customer","Signature & review"][step-1] ?? "Job completion";}

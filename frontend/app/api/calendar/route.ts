@@ -372,6 +372,8 @@ export async function GET(request: NextRequest) {
       adminClient,
       assignedJobIds,
       companyId,
+      calendarBranchIds,
+      canViewCompanyCalendar,
     );
 
     const customerIds = uniqueStrings(
@@ -407,6 +409,7 @@ export async function GET(request: NextRequest) {
       ]);
 
     const response: CalendarResponse = {
+      canManage: canViewCompanyCalendar,
       technicians,
       assignments,
       events,
@@ -993,10 +996,29 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    const expectedUserId = readBodyString(body, "expectedUserId");
+    if (expectedUserId) {
+      const existing = normaliseAssignment(assignmentResult.data as DatabaseRow);
+      if (!existing || existing.userId !== expectedUserId ||
+          new Date(existing.scheduledStart).getTime() !== scheduledStart.getTime() ||
+          new Date(existing.scheduledEnd).getTime() !== scheduledEnd.getTime() ||
+          existing.assignmentStatus !== assignmentStatus ||
+          !["scheduled","confirmed"].includes(assignmentStatus) ||
+          existing.notes.trim() !== notes) {
+        return NextResponse.json({error:"This assignment has changed or started. Refresh the planner before moving it."},{status:409});
+      }
+    }
     const assignmentBranchId = typeof assignmentResult.data.branch_id === "string" ? assignmentResult.data.branch_id : "";
     const allowedBranchIds = branchContext.activeBranchId ? [branchContext.activeBranchId] : branchContext.accessibleOperationalBranchIds;
     if (!assignmentBranchId || !allowedBranchIds.includes(assignmentBranchId)) {
       return NextResponse.json({ error: "You do not have operational access to this assignment's depot." }, { status: 403 });
+    }
+
+    if (expectedUserId) {
+      const targetScope=await loadBranchAccessContext(adminClient,companyId,userId,"technician",null);
+      if (!targetScope.accessibleOperationalBranchIds.includes(assignmentBranchId)) {
+        return NextResponse.json({error:"The receiving technician does not have access to this depot."},{status:403});
+      }
     }
 
     if (profileResult.error) {
@@ -1066,21 +1088,26 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
-    const { data: updatedRow, error: updateError } =
-      await adminClient
+    let updateQuery = adminClient
         .from("job_assignments")
         .update({
           user_id: userId,
           scheduled_start: scheduledStart.toISOString(),
           scheduled_end: scheduledEnd.toISOString(),
           assignment_status: assignmentStatus,
-          notes: notes || null,
+          notes: expectedUserId ? assignmentResult.data.notes : notes || null,
           updated_at: new Date().toISOString(),
         })
         .eq("id", assignmentId)
-        .eq("company_id", companyId)
-        .select("*")
-        .single();
+        .eq("company_id", companyId);
+    if (expectedUserId) {
+      updateQuery=updateQuery.eq("user_id",expectedUserId).eq("scheduled_start",assignmentResult.data.scheduled_start)
+        .eq("scheduled_end",assignmentResult.data.scheduled_end).eq("assignment_status",assignmentResult.data.assignment_status);
+      updateQuery=assignmentResult.data.updated_at ? updateQuery.eq("updated_at",assignmentResult.data.updated_at) : updateQuery.is("updated_at",null);
+    }
+    const { data: updatedRow, error: updateError } = await updateQuery.select("*").maybeSingle();
+    if (!updateError && !updatedRow) return NextResponse.json({error:"The assignment changed. Refresh and try again."},{status:409});
+
 
     if (updateError) {
       throw new Error(
@@ -1943,51 +1970,35 @@ async function loadCalendarJobs(
   adminClient: AdminSupabaseClient,
   assignedJobIds: string[],
   companyId: string,
+  branchIds: string[],
+  canManage: boolean,
 ): Promise<CalendarJob[]> {
-  const { data, error } =
-    await adminClient
-      .from("jobs")
-      .select("*")
-      .eq("company_id", companyId)
-      .order("job_sequence", {
-        ascending: false,
-      })
-      .limit(250);
-
-  if (error) {
-    throw new Error(
-      `Unable to load calendar jobs: ${error.message}`,
-    );
+  if (!branchIds.length) return [];
+  const jobs = new Map<string, CalendarJob>();
+  const add = (data: unknown) => {
+    for (const row of toRows(data)) {
+      const job = normaliseJob(row);
+      if (job) jobs.set(job.id, job);
+    }
+  };
+  // Load the selected assignments' records even if they predate the newest 250 jobs.
+  for (let offset=0; offset<assignedJobIds.length; offset+=100) {
+    const {data,error}=await adminClient.from("jobs").select("*").eq("company_id",companyId)
+      .in("branch_id",branchIds).in("id",assignedJobIds.slice(offset,offset+100));
+    if(error) throw new Error(`Unable to load assigned jobs: ${error.message}`);
+    add(data);
   }
-
-  const assignedIds = new Set(
-    assignedJobIds,
-  );
-
-  const hiddenStatuses = new Set([
-    "completed",
-    "cancelled",
-    "canceled",
-    "invoiced",
-    "closed",
-  ]);
-
-  return toRows(data)
-    .map(normaliseJob)
-    .filter(
-      (job): job is CalendarJob => {
-        if (!job) {
-          return false;
-        }
-
-        return (
-          assignedIds.has(job.id) ||
-          !hiddenStatuses.has(
-            normaliseStatus(job.status),
-          )
-        );
-      },
-    );
+  if (canManage) {
+    const hidden = new Set(["completed","cancelled","canceled","invoiced","closed"]);
+    const {data,error}=await adminClient.from("jobs").select("*").eq("company_id",companyId)
+      .in("branch_id",branchIds).order("job_sequence",{ascending:false}).limit(250);
+    if(error) throw new Error(`Unable to load calendar jobs: ${error.message}`);
+    for (const row of toRows(data)) {
+      const job=normaliseJob(row);
+      if(job&&!hidden.has(normaliseStatus(job.status))) jobs.set(job.id,job);
+    }
+  }
+  return [...jobs.values()];
 }
 
 async function loadCustomers(

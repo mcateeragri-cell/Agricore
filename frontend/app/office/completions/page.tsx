@@ -1,651 +1,79 @@
 "use client";
-
 import Link from "next/link";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
-
-import type {
-  OfficeReviewApiError,
-  OfficeReviewQueueItem,
-  OfficeReviewQueueResponse,
-  OfficeReviewStatus,
-} from "../../../types/office-review";
-
-type QueueFilter = "all" | OfficeReviewStatus;
-
-export default function OfficeCompletionsPage() {
-  const [data, setData] =
-    useState<OfficeReviewQueueResponse | null>(null);
-
-  const [filter, setFilter] =
-    useState<QueueFilter>("submitted");
-
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] =
-    useState(false);
-
-  const [error, setError] = useState("");
-
-  const loadQueue = useCallback(
-    async (background = false) => {
-      if (background) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-
-      setError("");
-
-      try {
-        const response = await fetch(
-          "/api/office/completions",
-          {
-            method: "GET",
-            cache: "no-store",
-          },
-        );
-
-        const result = (await response.json()) as
-          | OfficeReviewQueueResponse
-          | OfficeReviewApiError;
-
-        if (!response.ok || "error" in result) {
-          throw new Error(
-            "error" in result
-              ? result.error
-              : "Unable to load completion queue.",
-          );
-        }
-
-        setData(result);
-      } catch (loadError) {
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : "Unable to load completion queue.",
-        );
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    void loadQueue();
-  }, [loadQueue]);
-
-  const filteredCompletions = useMemo(() => {
-    if (!data) {
-      return [];
-    }
-
-    if (filter === "all") {
-      return data.completions;
-    }
-
-    return data.completions.filter((completion) => {
-      const status = getQueueItemStatus(completion);
-
-      return status === filter;
-    });
-  }, [data, filter]);
-
-  return (
-    <div className="min-h-screen bg-slate-100">
-      <main className="min-h-screen">
-        <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-          <header className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <p className="text-sm font-semibold uppercase tracking-[0.16em] text-emerald-700">
-                Office workflow
-              </p>
-
-              <h1 className="mt-1 text-2xl font-bold text-slate-950 sm:text-3xl">
-                Job completion reviews
-              </h1>
-
-              <p className="mt-2 max-w-2xl text-sm text-slate-600">
-                Review technician submissions before jobs
-                are released for invoicing.
-              </p>
-
-              {data?.reviewer ? (
-                <p className="mt-2 text-xs text-slate-500">
-                  Signed in as{" "}
-                  <span className="font-semibold text-slate-700">
-                    {data.reviewer.fullName}
-                  </span>{" "}
-                  · {formatRole(data.reviewer.role)}
-                </p>
-              ) : null}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void loadQueue(true)}
-              disabled={refreshing || loading}
-              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-emerald-300 hover:text-emerald-800 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {refreshing ? "Refreshing…" : "Refresh queue"}
-            </button>
-          </header>
-
-          {error ? (
-            <ErrorPanel
-              message={error}
-              onRetry={() => void loadQueue()}
-            />
-          ) : null}
-
-          <section
-            aria-label="Completion totals"
-            className="mb-6 grid gap-4 sm:grid-cols-3"
-          >
-            <SummaryCard
-              label="Awaiting review"
-              value={data?.counts.submitted ?? 0}
-              description="Submitted by technicians"
-              active={filter === "submitted"}
-              onClick={() => setFilter("submitted")}
-            />
-
-            <SummaryCard
-              label="Approved"
-              value={data?.counts.approved ?? 0}
-              description="Ready for invoicing"
-              active={filter === "approved"}
-              onClick={() => setFilter("approved")}
-            />
-
-            <SummaryCard
-              label="Rejected"
-              value={data?.counts.rejected ?? 0}
-              description="Returned for correction"
-              active={filter === "rejected"}
-              onClick={() => setFilter("rejected")}
-            />
-          </section>
-
-          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-              <div>
-                <h2 className="text-lg font-bold text-slate-950">
-                  Completion queue
-                </h2>
-
-                <p className="mt-1 text-sm text-slate-500">
-                  {loading
-                    ? "Loading submissions…"
-                    : `${filteredCompletions.length} ${pluralise(
-                        filteredCompletions.length,
-                        "job",
-                        "jobs",
-                      )}`}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <FilterButton
-                  label="All"
-                  active={filter === "all"}
-                  onClick={() => setFilter("all")}
-                />
-
-                <FilterButton
-                  label="Awaiting"
-                  active={filter === "submitted"}
-                  onClick={() => setFilter("submitted")}
-                />
-
-                <FilterButton
-                  label="Approved"
-                  active={filter === "approved"}
-                  onClick={() => setFilter("approved")}
-                />
-
-                <FilterButton
-                  label="Rejected"
-                  active={filter === "rejected"}
-                  onClick={() => setFilter("rejected")}
-                />
-              </div>
-            </div>
-
-            {loading ? (
-              <QueueSkeleton />
-            ) : filteredCompletions.length === 0 ? (
-              <EmptyQueue filter={filter} />
-            ) : (
-              <div className="divide-y divide-slate-200">
-                {filteredCompletions.map((completion) => (
-                  <CompletionRow
-                    key={completion.completionId}
-                    completion={completion}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
-      </main>
-    </div>
-  );
+import { useEffect,useMemo,useRef,useState } from "react";
+import { ArrowRight, ClipboardCheck, RefreshCw, Search, Wrench } from "lucide-react";
+import WorkspaceHeader from "@/Components/ui/WorkspaceHeader";
+import {useNavigationUser} from "@/Components/navigation/use-navigation-user";
+import {workspaceKey,searchRecords} from "@/lib/customer-machine-workspace";
+import {reviewStage,officeRights} from "@/lib/service/office-review";
+import {useRegionalFormatters} from "@/lib/client/use-regional-formatters";
+import type {OfficeReviewQueueResponse,OfficeReviewQueueItem} from "@/types/office-review";
+type Filter="review"|"invoice_ready"|"correction"|"approved_other"|"all";
+const panel="rounded-xl border border-[var(--border)] bg-[var(--surface-raised)]";
+const btn="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-semibold hover:bg-[var(--surface-muted)] disabled:opacity-50";
+const mainBtn="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-[#103d2e] px-4 py-2 text-sm font-semibold text-white hover:bg-[#18543f]";
+const stages:Record<Filter,string>={review:"Awaiting review",invoice_ready:"Invoice-ready markers",correction:"Returned for correction",approved_other:"Other approved",all:"All submissions"};
+const stageLabel=(item:OfficeReviewQueueItem)=>stages[reviewStage(item.completionStatus,item.jobStatus,item.invoiceStatus) as Filter]??"Unknown";
+export default function Page(){
+ const {userState,loading,switchingCompany,switchingBranch}=useNavigationUser();
+ if(loading||switchingCompany||switchingBranch)return <p className="p-6 text-sm">Loading completion reviews…</p>;
+ if(!userState.activeCompany)return <p className="p-6">Select a company first.</p>;
+ return <Queue key={workspaceKey(userState)} companyId={userState.activeCompany.id} branchId={userState.activeBranchId} canPrepare={!!userState.branchAccess&&officeRights(userState.role??"",userState.permissions,userState.branchAccess.operationsScope).canInvoice&&userState.enabledFeatures.includes("invoices")}/>;
 }
-
-function SummaryCard({
-  label,
-  value,
-  description,
-  active,
-  onClick,
-}: {
-  label: string;
-  value: number;
-  description: string;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={[
-        "rounded-2xl border p-5 text-left shadow-sm transition",
-        active
-          ? "border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500"
-          : "border-slate-200 bg-white hover:border-emerald-300",
-      ].join(" ")}
-    >
-      <p className="text-sm font-semibold text-slate-600">
-        {label}
-      </p>
-
-      <p className="mt-2 text-3xl font-bold text-slate-950">
-        {value}
-      </p>
-
-      <p className="mt-1 text-xs text-slate-500">
-        {description}
-      </p>
-    </button>
-  );
-}
-
-function FilterButton({
-  label,
-  active,
-  onClick,
-}: {
-  label: string;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={[
-        "rounded-full px-3 py-1.5 text-xs font-semibold transition",
-        active
-          ? "bg-emerald-700 text-white"
-          : "bg-slate-100 text-slate-600 hover:bg-slate-200",
-      ].join(" ")}
-    >
-      {label}
-    </button>
-  );
-}
-
-function CompletionRow({
-  completion,
-}: {
-  completion: OfficeReviewQueueItem;
-}) {
-  const status = getQueueItemStatus(completion);
-
-  return (
-    <article className="px-4 py-5 transition hover:bg-slate-50 sm:px-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              href={`/office/completions/${completion.completionId}`}
-              className="text-base font-bold text-slate-950 transition hover:text-emerald-700"
-            >
-              Job {completion.jobNumber}
-            </Link>
-
-            <StatusBadge status={status} />
-
-            <PriorityBadge
-              priority={completion.priority}
-            />
-
-            {completion.invoiceStatus ? (
-              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
-                Invoice:{" "}
-                {formatText(completion.invoiceStatus)}
-              </span>
-            ) : null}
-          </div>
-
-          <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
-            <DetailItem
-              label="Customer"
-              value={
-                completion.customer?.name ||
-                "No customer recorded"
-              }
-            />
-
-            <DetailItem
-              label="Machine"
-              value={
-                completion.machine?.displayName ||
-                "No machine recorded"
-              }
-            />
-
-            <DetailItem
-              label="Technician"
-              value={
-                completion.technicianName ||
-                "Not recorded"
-              }
-            />
-
-            <DetailItem
-              label="Submitted"
-              value={formatDateTime(
-                completion.submittedAt,
-              )}
-            />
-          </div>
-
-          {completion.faultReported ? (
-            <p className="mt-3 line-clamp-2 text-sm text-slate-600">
-              <span className="font-semibold text-slate-700">
-                Fault:
-              </span>{" "}
-              {completion.faultReported}
-            </p>
-          ) : null}
-
-          {completion.machine?.registration ||
-          completion.machine?.serialNumber ? (
-            <p className="mt-2 text-xs text-slate-500">
-              {[
-                completion.machine.registration
-                  ? `Registration: ${completion.machine.registration}`
-                  : "",
-                completion.machine.serialNumber
-                  ? `Serial: ${completion.machine.serialNumber}`
-                  : "",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-3">
-          <Link
-            href={`/office/completions/${completion.completionId}`}
-            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800"
-          >
-            {status === "submitted"
-              ? "Review job"
-              : "View review"}
-          </Link>
-        </div>
-      </div>
-    </article>
-  );
-}
-
-function DetailItem({
-  label,
-  value,
-}: {
-  label: string;
-  value: string;
-}) {
-  return (
-    <div>
-      <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-        {label}
-      </p>
-
-      <p className="mt-1 truncate font-medium text-slate-700">
-        {value}
-      </p>
-    </div>
-  );
-}
-
-function StatusBadge({
-  status,
-}: {
-  status: OfficeReviewStatus;
-}) {
-  const classes: Record<
-    OfficeReviewStatus,
-    string
-  > = {
-    submitted:
-      "bg-amber-100 text-amber-800 ring-amber-200",
-    approved:
-      "bg-emerald-100 text-emerald-800 ring-emerald-200",
-    rejected:
-      "bg-rose-100 text-rose-800 ring-rose-200",
-  };
-
-  const labels: Record<
-    OfficeReviewStatus,
-    string
-  > = {
-    submitted: "Awaiting review",
-    approved: "Approved",
-    rejected: "Rejected",
-  };
-
-  return (
-    <span
-      className={[
-        "rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset",
-        classes[status],
-      ].join(" ")}
-    >
-      {labels[status]}
-    </span>
-  );
-}
-
-function PriorityBadge({
-  priority,
-}: {
-  priority: string;
-}) {
-  const normalised = priority
-    .trim()
-    .toLowerCase();
-
-  const className =
-    normalised === "urgent" ||
-    normalised === "high"
-      ? "bg-rose-50 text-rose-700"
-      : normalised === "low"
-        ? "bg-sky-50 text-sky-700"
-        : "bg-slate-100 text-slate-600";
-
-  return (
-    <span
-      className={`rounded-full px-2.5 py-1 text-xs font-semibold ${className}`}
-    >
-      {formatText(priority || "normal")} priority
-    </span>
-  );
-}
-
-function ErrorPanel({
-  message,
-  onRetry,
-}: {
-  message: string;
-  onRetry: () => void;
-}) {
-  return (
-    <div className="mb-6 rounded-2xl border border-rose-200 bg-rose-50 p-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <p className="font-semibold text-rose-900">
-            Unable to load the review queue
-          </p>
-
-          <p className="mt-1 text-sm text-rose-700">
-            {message}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onRetry}
-          className="rounded-xl border border-rose-300 bg-white px-4 py-2 text-sm font-semibold text-rose-800 transition hover:bg-rose-100"
-        >
-          Try again
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function EmptyQueue({
-  filter,
-}: {
-  filter: QueueFilter;
-}) {
-  const message =
-    filter === "submitted"
-      ? "There are no technician submissions awaiting review."
-      : filter === "approved"
-        ? "No completions have been approved yet."
-        : filter === "rejected"
-          ? "No completions have been rejected."
-          : "There are no completion records to display.";
-
-  return (
-    <div className="px-6 py-16 text-center">
-      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-xl text-emerald-700">
-        ✓
-      </div>
-
-      <h3 className="mt-4 text-base font-bold text-slate-900">
-        Queue clear
-      </h3>
-
-      <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">
-        {message}
-      </p>
-    </div>
-  );
-}
-
-function QueueSkeleton() {
-  return (
-    <div className="divide-y divide-slate-200">
-      {[1, 2, 3].map((item) => (
-        <div
-          key={item}
-          className="animate-pulse px-6 py-6"
-        >
-          <div className="h-5 w-48 rounded bg-slate-200" />
-
-          <div className="mt-4 grid gap-3 sm:grid-cols-4">
-            <div className="h-10 rounded bg-slate-100" />
-            <div className="h-10 rounded bg-slate-100" />
-            <div className="h-10 rounded bg-slate-100" />
-            <div className="h-10 rounded bg-slate-100" />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function getQueueItemStatus(
-  completion: OfficeReviewQueueItem,
-): OfficeReviewStatus {
-  const invoiceStatus = normaliseText(
-    completion.invoiceStatus,
-  );
-
-  const jobStatus = normaliseText(
-    completion.jobStatus,
-  );
-
-  if (
-    invoiceStatus === "ready" ||
-    jobStatus === "completed"
-  ) {
-    return "approved";
-  }
-
-  if (
-    invoiceStatus === "not_ready" &&
-    jobStatus === "in_progress"
-  ) {
-    return "rejected";
-  }
-
-  return "submitted";
-}
-
-function normaliseText(value: string) {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
-}
-
-function formatText(value: string) {
-  return value
-    .replace(/[_-]+/g, " ")
-    .replace(/\b\w/g, (letter) =>
-      letter.toUpperCase(),
-    );
-}
-
-function formatRole(value: string) {
-  return formatText(value || "office");
-}
-
-function formatDateTime(value: string | null) {
-  if (!value) {
-    return "Not recorded";
-  }
-
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return "Not recorded";
-  }
-
-  return new Intl.DateTimeFormat("en-GB", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date);
-}
-
-function pluralise(
-  value: number,
-  singular: string,
-  plural: string,
-) {
-  return value === 1 ? singular : plural;
+function Queue({companyId,branchId,canPrepare}:{companyId:string;branchId:string|null;canPrepare:boolean}){
+ const {dateTime}=useRegionalFormatters();
+ const [data,setData]=useState<OfficeReviewQueueResponse|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0);
+ const [filter,setFilter]=useState<Filter>("review"),[search,setSearch]=useState(""),[sort,setSort]=useState("oldest"),[page,setPage]=useState(1);
+ const seq=useRef(0);
+ useEffect(()=>{const value=new URLSearchParams(window.location.search).get("job");if(value){setSearch(value);setFilter("all");}},[]);
+ useEffect(()=>{
+  const controller=new AbortController();const request=++seq.current;setLoading(true);setError("");
+  void (async()=>{try{const res=await fetch("/api/office/completions",{cache:"no-store",signal:controller.signal});const body=await res.json();if(!res.ok)throw new Error(body.error||"Unable to load the review queue.");
+   if(body.companyId!==companyId||body.branchId!==branchId||!Array.isArray(body.completions)||!body.counts||!body.loadedCounts)throw new Error("Workspace changed. Refresh.");
+   if(request===seq.current&&!controller.signal.aborted)setData(body);
+  }catch(e){if(request===seq.current&&!controller.signal.aborted){setData(null);setError(e instanceof Error?e.message:"Unable to load reviews.");}}
+  finally{if(request===seq.current&&!controller.signal.aborted)setLoading(false);}})();
+  return()=>{controller.abort();seq.current++;};
+ },[companyId,branchId,refresh]);
+ const rows=data?.completions??[];
+ const counts=useMemo(()=>({review:data?.counts.submitted??0,correction:data?.counts.rejected??0,invoice_ready:rows.filter(r=>reviewStage(r.completionStatus,r.jobStatus,r.invoiceStatus)==="invoice_ready").length,approved_other:rows.filter(r=>reviewStage(r.completionStatus,r.jobStatus,r.invoiceStatus)==="approved_other").length,all:data?Object.values(data.counts).reduce((a,b)=>a+b,0):0}),[data,rows]);
+ const filtered=rows.filter(r=>(filter==="all"||reviewStage(r.completionStatus,r.jobStatus,r.invoiceStatus)===filter)&&searchRecords(search,[r.jobNumber,r.customer?.name,r.technicianName,r.machine?.displayName,r.machine?.registration,r.machine?.serialNumber,r.faultReported,r.priority,r.invoiceStatus])).sort((a,b)=>{
+ const aDate=Date.parse(a.submittedAt??""),bDate=Date.parse(b.submittedAt??"");
+ if(!Number.isFinite(aDate))return Number.isFinite(bDate)?1:0;
+ if(!Number.isFinite(bDate))return -1;
+ return sort==="oldest"?aDate-bDate:bDate-aDate;
+ });
+ const limit=Object.entries(data?.counts??{}).some(([key,total])=>total>(data?.loadedCounts[key as keyof typeof data.loadedCounts]??0));
+ const pageCount=Math.max(1,Math.ceil(filtered.length/20)),pageNo=Math.min(page,pageCount);
+ const choose=(f:Filter)=>{setFilter(f);setPage(1);};
+ return <main className="mx-auto max-w-[1500px] space-y-4 p-4 sm:p-6">
+  <WorkspaceHeader title="Completion reviews" description="Review signed engineering work, return corrections and hand approved jobs over for invoicing." actions={<><Link href="/jobs" className={btn}><Wrench size={16}/>Jobs</Link><Link href="/invoices" className={btn}>Invoices</Link>{canPrepare&&<Link href="/invoices/from-job" className={mainBtn}>Invoice preparation</Link>}<button className={btn} disabled={loading} onClick={()=>setRefresh(v=>v+1)}><RefreshCw size={16} className={loading?"animate-spin":""}/>Refresh</button></>}/>
+  {error&&<p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">{error}</p>}
+  {data&&!data.canDecide&&<p className="text-sm text-[var(--text-secondary)]">Read-only access — you can inspect reviews but cannot approve or reject submissions.</p>}
+  <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+   {(["review","invoice_ready","correction","approved_other"] as const).map(key=><button key={key} aria-pressed={filter===key} onClick={()=>choose(key)} className={panel+" p-4 text-left hover:bg-[var(--surface-muted)] "+(filter===key?"ring-2 ring-emerald-600":"")}>
+    <div className="text-xs font-semibold text-[var(--text-secondary)]">{stages[key]}</div><div className="mt-1 text-2xl font-bold tabular-nums">{loading||!data?"—":counts[key]}</div>
+    {(key==="invoice_ready"||key==="approved_other")&&<p className="mt-1 text-[11px] text-[var(--text-secondary)]">Loaded approved submissions</p>}
+   </button>)}
+  </div>
+  <section className={panel+" overflow-hidden"}>
+   <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] p-3">
+    {(["review","invoice_ready","correction","approved_other","all"] as Filter[]).map(f=><button key={f} aria-pressed={filter===f} onClick={()=>choose(f)} className={filter===f?mainBtn:btn}>{stages[f]}</button>)}
+   </div>
+   <div className="flex flex-wrap gap-2 border-b border-[var(--border)] p-3">
+    <label className="flex min-w-48 flex-1 items-center gap-2 rounded-lg border border-[var(--border)] px-3"><Search size={17}/><input aria-label="Search reviews" placeholder="Search job, customer, machine or engineer…" className="min-h-10 w-full bg-transparent text-sm outline-none" value={search} onChange={e=>{setSearch(e.target.value);setPage(1);}}/></label>
+    <select aria-label="Sort reviews" className={btn} value={sort} onChange={e=>{setSort(e.target.value);setPage(1);}}><option value="oldest">Oldest submitted first</option><option value="newest">Newest submitted first</option></select>
+   </div>
+   {limit&&<p className="border-b border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">Up to 200 submissions per status are loaded. Search and invoice-ready markers refer only to the loaded records. Awaiting and returned counts are scoped database counts.</p>}
+   {loading?<p role="status" className="p-10 text-center text-sm text-[var(--text-secondary)]">Loading completion reviews…</p>:!data?<p className="p-10 text-center text-sm">Queue unavailable.</p>:!filtered.length?<p className="p-10 text-center text-sm text-[var(--text-secondary)]">No matching loaded submissions.</p>:filtered.slice((pageNo-1)*20,pageNo*20).map(row=><article key={row.completionId} className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] p-4 last:border-0">
+    <Link className="min-w-0 flex-1 basis-52 hover:underline" href={`/office/completions/${row.completionId}`}>
+      <div className="flex flex-wrap items-center gap-2"><span className="font-bold">{row.jobNumber||"Job"}</span><span className="rounded-md bg-[var(--surface-muted)] px-2 py-1 text-xs font-semibold">{stageLabel(row)}</span>{["high","urgent","critical","emergency"].includes(row.priority?.toLowerCase())&&<span className="rounded-md bg-red-100 px-2 py-1 text-xs font-semibold text-red-900">{row.priority}</span>}</div>
+      <p className="mt-1 text-sm font-medium">{row.customer?.name||"Customer unavailable"}</p><p className="text-xs text-[var(--text-secondary)]">{[row.machine?.displayName,row.machine?.registration].filter(Boolean).join(" · ")||"Machine unavailable"}</p>
+    </Link>
+    <div className="min-w-0 flex-1 basis-44"><p className="text-sm font-medium">{row.technicianName||"Engineer not recorded"}</p><p className="text-xs text-[var(--text-secondary)]">{dateTime(row.submittedAt)}</p><p className="mt-1 line-clamp-2 text-xs text-[var(--text-secondary)]">{row.faultReported}</p></div>
+    <Link href={`/jobs/${row.jobId}`} className={btn}>Job card</Link><Link href={`/office/completions/${row.completionId}`} className={row.completionStatus==="submitted"?mainBtn:btn}><ClipboardCheck size={16}/>{row.completionStatus==="submitted"?"Review":"View review"}<ArrowRight size={15}/></Link>
+   </article>)}
+   <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"><span>{loading?"Loading…":`${filtered.length} matching loaded submissions`}</span><div className="flex items-center gap-2"><button className={btn} disabled={pageNo===1} onClick={()=>setPage(pageNo-1)}>Previous</button><span>{pageNo} / {pageCount}</span><button className={btn} disabled={pageNo===pageCount} onClick={()=>setPage(pageNo+1)}>Next</button></div></div>
+  </section>
+ </main>;
 }

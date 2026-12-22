@@ -1,5 +1,8 @@
 "use client";
 
+import { useState } from "react";
+import { matchesRegisterSearch } from "@/lib/commercial/worklist";
+
 export type QuoteCustomerOption = {
   id: string;
   name?: string | null;
@@ -38,6 +41,10 @@ export default function QuoteCustomer({
   onCustomerChange,
   onMachineChange,
 }: QuoteCustomerProps) {
+  const [customerSearch,setCustomerSearch]=useState("");
+  const [machineSearch,setMachineSearch]=useState("");
+  const filteredCustomers=customers.filter(row=>row.id===customerId || matchesRegisterSearch(customerSearch,[getCustomerName(row)]));
+  const filteredMachines=machines.filter(row=>row.id===machineId || matchesRegisterSearch(machineSearch,[getMachineName(row),row.serial_number]));
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <label className="space-y-2">
@@ -45,16 +52,18 @@ export default function QuoteCustomer({
           Customer
         </span>
 
+        <input type="search" aria-label="Find customer" placeholder="Find customer" className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-2 text-sm" value={customerSearch} onChange={e=>setCustomerSearch(e.target.value)}/>
         <select
           value={customerId}
           onChange={(event) => {
+            setMachineSearch("");
             onCustomerChange(event.target.value);
           }}
           className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-green-700 focus:ring-2 focus:ring-green-100"
         >
           <option value="">Select a customer</option>
 
-          {customers.map((customer) => (
+          {filteredCustomers.map((customer) => (
             <option key={customer.id} value={customer.id}>
               {getCustomerName(customer)}
             </option>
@@ -67,6 +76,7 @@ export default function QuoteCustomer({
           Machine
         </span>
 
+        <input type="search" aria-label="Find machine" placeholder="Find machine or serial number" disabled={!customerId} className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-2 text-sm disabled:opacity-50" value={machineSearch} onChange={e=>setMachineSearch(e.target.value)}/>
         <select
           value={machineId}
           onChange={(event) => {
@@ -83,7 +93,7 @@ export default function QuoteCustomer({
                 : "Select a machine"}
           </option>
 
-          {machines.map((machine) => (
+          {filteredMachines.map((machine) => (
             <option key={machine.id} value={machine.id}>
               {getMachineName(machine)}
             </option>

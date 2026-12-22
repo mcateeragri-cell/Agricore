@@ -2,7 +2,12 @@
 
 import Link from "next/link";
 import WorkspaceHeader from "@/Components/ui/WorkspaceHeader";
-import { useEffect, useMemo, useState } from "react";
+import {useNavigationUser} from "@/Components/navigation/use-navigation-user";
+import {officeRights} from "@/lib/service/office-review";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowRight } from "lucide-react";
+import { RegisterControls, RegisterPager, registerControl } from "@/Components/ui/RegisterControls";
+import { dateOnlyLocal, invoiceAmount, invoiceBalance, invoiceIsOverdue, invoiceMatchesView, invoiceRegisterTotals, invoiceViews, matchesRegisterSearch, normaliseRegisterStatus, pageWindow, registerScopeLabel, scopedRegisterHref, type InvoiceView } from "@/lib/commercial/worklist";
 import { useSearchParams } from "next/navigation";
 import { useRegionalFormatters } from "@/lib/client/use-regional-formatters";
 
@@ -23,6 +28,8 @@ type InvoiceRow = {
 
 type InvoiceResponse = {
   invoices?: InvoiceRow[];
+  totalCount?: number | null;
+  effectiveScope?: string;
   error?: string;
 };
 
@@ -46,6 +53,7 @@ type InvoiceTotals = {
   outstanding: number;
   paid: number;
   drafts: number;
+  incomplete: boolean;
 };
 
 const PERIOD_LABELS: Record<PeriodKey, string> = {
@@ -60,24 +68,34 @@ const PERIOD_LABELS: Record<PeriodKey, string> = {
 };
 
 export default function InvoicesPage() {
-  const searchParams = useSearchParams();
-  const scope = searchParams.get("scope") ?? "";
+  const params = useSearchParams();
+  const scope = params.get("scope") ?? "";
+  const view = invoiceViews.find(item=>item.value===params.get("view"))?.value ?? "all";
+  return <InvoiceRegister key={scope+":"+view} scope={scope} initialView={view}/>;
+}
+
+function InvoiceRegister({scope,initialView}: {scope:string;initialView:InvoiceView}) {
+  const {userState}=useNavigationUser();
+  const canPrepare=!!userState.branchAccess&&officeRights(userState.role??"",userState.permissions,userState.branchAccess.operationsScope).canInvoice&&userState.enabledFeatures.includes("jobs")&&userState.enabledFeatures.includes("invoices");
+  const [effectiveScope,setEffectiveScope] = useState(scope);
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [period, setPeriod] = useState<PeriodKey>("this_month");
+  const [statusFilter, setStatusFilter] = useState<InvoiceView>(initialView);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [sort, setSort] = useState(initialView==="due"?"due":initialView==="outstanding"?"balance":"newest");
+  const [totalCount, setTotalCount] = useState<number | null>(null);
+  const today = dateOnlyLocal();
+  const [period, setPeriod] = useState<PeriodKey>(initialView === "all" ? "this_month" : "all_time");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const { money, date } = useRegionalFormatters();
   const formatMoney = money;
   const formatDate = (value: string | null) => value ? date(`${value.slice(0, 10)}T12:00:00`, { day: "2-digit", month: "short", year: "numeric" }) : "—";
 
-  useEffect(() => {
-    void loadInvoices();
-  }, []);
-
-  async function loadInvoices() {
+  const loadInvoices = useCallback(async () => {
     setLoading(true);
     setError("");
 
@@ -95,7 +113,12 @@ export default function InvoicesPage() {
       }
 
       setInvoices(body.invoices ?? []);
+      setTotalCount(body.totalCount ?? null);
+      setEffectiveScope(body.effectiveScope ?? scope);
+      setPage(1);
     } catch (caughtError) {
+      setInvoices([]);
+      setTotalCount(null);
       setError(
         caughtError instanceof Error
           ? caughtError.message
@@ -104,7 +127,8 @@ export default function InvoicesPage() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [scope]);
+  useEffect(() => { void loadInvoices(); }, [loadInvoices]);
 
   const selectedRange = useMemo(
     () => getDateRange(period, customStart, customEnd),
@@ -125,16 +149,21 @@ export default function InvoicesPage() {
   );
 
   const filteredInvoices = useMemo(() => {
-    if (statusFilter === "all") {
-      return periodInvoices;
-    }
-
-    return periodInvoices.filter(
-      (invoice) =>
-        normaliseStatus(invoice.status) === statusFilter,
-    );
-  }, [periodInvoices, statusFilter]);
-
+    const rows = periodInvoices.filter(row => invoiceMatchesView(row, statusFilter, today) &&
+      matchesRegisterSearch(searchTerm, [row.invoice_number, row.customer_name, row.status, row.commercial_type]));
+    if (sort === "oldest") return rows.reverse();
+    if (sort === "balance") return rows.sort((a,b)=>(invoiceBalance(b) ?? -1) - (invoiceBalance(a) ?? -1));
+    if (sort === "due") return rows.sort((a,b)=>(a.due_date ?? "9999").localeCompare(b.due_date ?? "9999"));
+    return rows;
+  }, [periodInvoices,statusFilter,today,searchTerm,sort]);
+  const views = invoiceViews.map(view=>({...view,count:periodInvoices.filter(row=>invoiceMatchesView(row,view.value,today)).length}));
+  const overdueAll = invoices.filter(row=>invoiceIsOverdue(row,today));
+  const outstandingAll = invoices.filter(row=>(invoiceBalance(row) ?? 0)>0);
+  const overdueBalance = overdueAll.reduce((sum,row)=>sum+Math.round((invoiceBalance(row) ?? 0)*100),0)/100;
+  const outstandingBalance = outstandingAll.reduce((sum,row)=>sum+Math.round((invoiceBalance(row) ?? 0)*100),0)/100;
+  const window = pageWindow(filteredInvoices,page,pageSize);
+  function selectView(view:InvoiceView) {setStatusFilter(view);setPage(1);}
+  function showAllDates(view:InvoiceView) {setPeriod("all_time");selectView(view);setSearchTerm("");setSort(view==="due"?"due":"balance");}
   const totals = useMemo(
     () => calculateTotals(invoices, selectedRange),
     [invoices, selectedRange],
@@ -154,252 +183,53 @@ export default function InvoicesPage() {
       : PERIOD_LABELS[period];
 
   return (
-    <main className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-7xl">
-        <div className="mb-6">
-          <WorkspaceHeader
-            eyebrow={scope === "machinery_sale" ? "Machinery Sales" : scope === "parts" ? "Parts" : scope === "service" ? "Service" : "Commercial"}
-            title="Invoices"
-            description="Review what is due, open the invoice you need and keep payment follow-up visible without finance clutter."
-            actions={
-              <>
-                <label className="text-sm font-semibold text-[var(--text-secondary)]">
-                  <span className="sr-only">Reporting period</span>
-                  <select
-                    value={period}
-                    onChange={(event) =>
-                      setPeriod(event.target.value as PeriodKey)
-                    }
-                    className="min-h-11 min-w-44 rounded-xl border border-[var(--border)] bg-[var(--surface-raised)] px-3 text-sm"
-                    aria-label="Reporting period"
-                  >
-                    {Object.entries(PERIOD_LABELS).map(
-                      ([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ),
-                    )}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => void loadInvoices()}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-raised)] px-4 py-2 text-sm font-semibold text-[var(--text-secondary)]"
-                >
-                  Refresh
-                </button>
-              </>
-            }
-          />
-        </div>
-
-        {period === "custom" ? (
-          <section className="mb-6 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-end">
-            <label className="text-sm font-semibold text-slate-700">
-              From
-              <input
-                type="date"
-                value={customStart}
-                onChange={(event) =>
-                  setCustomStart(event.target.value)
-                }
-                className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
-              />
-            </label>
-
-            <label className="text-sm font-semibold text-slate-700">
-              To
-              <input
-                type="date"
-                value={customEnd}
-                min={customStart || undefined}
-                onChange={(event) =>
-                  setCustomEnd(event.target.value)
-                }
-                className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
-              />
-            </label>
-
-            <p className="pb-2 text-sm text-slate-500">
-              Figures and the invoice register use the selected date range.
-            </p>
-          </section>
-        ) : null}
-
-        <div className="mb-3 flex items-center justify-between gap-4">
-          <p className="text-sm font-semibold text-slate-700">
-            {selectedPeriodLabel}
-          </p>
-
-          <p className="text-xs text-slate-500">
-            Paid is counted using the payment date.
-          </p>
-        </div>
-
-        <section className="ui-compact-metrics mb-6">
-          <SummaryCard
-            label="Total invoiced"
-            value={formatMoney(totals.totalInvoiced)}
-            trend={calculateTrend(
-              totals.totalInvoiced,
-              previousTotals?.totalInvoiced,
-            )}
-          />
-
-          <SummaryCard
-            label="Outstanding"
-            value={formatMoney(totals.outstanding)}
-            trend={calculateTrend(
-              totals.outstanding,
-              previousTotals?.outstanding,
-            )}
-          />
-
-          <SummaryCard
-            label="Paid"
-            value={formatMoney(totals.paid)}
-            trend={calculateTrend(
-              totals.paid,
-              previousTotals?.paid,
-            )}
-          />
-
-          <SummaryCard
-            label="Draft invoices"
-            value={String(totals.drafts)}
-            trend={calculateTrend(
-              totals.drafts,
-              previousTotals?.drafts,
-            )}
-          />
-        </section>
-
-        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-          <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="font-semibold text-slate-950">
-                Invoice register
-              </h2>
-
-              <p className="text-sm text-slate-500">
-                {filteredInvoices.length} invoice
-                {filteredInvoices.length === 1 ? "" : "s"} in {selectedPeriodLabel.toLowerCase()}
-              </p>
-            </div>
-
-            <select
-              value={statusFilter}
-              onChange={(event) =>
-                setStatusFilter(event.target.value)
-              }
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
-            >
-              <option value="all">All statuses</option>
-              <option value="draft">Draft</option>
-              <option value="approved">Approved</option>
-              <option value="sent">Sent</option>
-              <option value="part_paid">Part paid</option>
-              <option value="paid">Paid</option>
-              <option value="overdue">Overdue</option>
-              <option value="void">Void</option>
-            </select>
-          </div>
-
-          {loading ? (
-            <div className="p-8 text-center text-sm text-slate-500">
-              Loading invoices…
-            </div>
-          ) : error ? (
-            <div className="p-8">
-              <p className="text-sm font-medium text-red-700">
-                {error}
-              </p>
-
-              <button
-                type="button"
-                onClick={() => void loadInvoices()}
-                className="mt-4 rounded-lg bg-slate-950 px-4 py-2 text-sm font-semibold text-white"
-              >
-                Try again
-              </button>
-            </div>
-          ) : filteredInvoices.length === 0 ? (
-            <div className="p-10 text-center">
-              <h3 className="font-semibold text-slate-900">
-                No invoices found
-              </h3>
-
-              <p className="mt-1 text-sm text-slate-500">
-                No invoices match the selected period and status.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="ui-data-table min-w-full divide-y divide-slate-200">
-                <thead className="bg-slate-50">
-                  <tr>
-                    <TableHeading>Invoice</TableHeading>
-                    <TableHeading>Customer</TableHeading>
-                    <TableHeading>Issue date</TableHeading>
-                    <TableHeading>Due date</TableHeading>
-                    <TableHeading>Status</TableHeading>
-                    <TableHeading align="right">Total</TableHeading>
-                    <TableHeading align="right">Outstanding</TableHeading>
-                  </tr>
-                </thead>
-
-                <tbody className="divide-y divide-slate-100 bg-white">
-                  {filteredInvoices.map((invoice) => {
-                    const total = asNumber(invoice.total);
-                    const outstanding = Math.max(
-                      0,
-                      total - asNumber(invoice.amount_paid),
-                    );
-
-                    return (
-                      <tr key={invoice.id} className="hover:bg-slate-50">
-                        <td className="whitespace-nowrap px-5 py-4">
-                          <Link
-                            href={`/invoices/${invoice.id}`}
-                            className="font-semibold text-emerald-700 hover:text-emerald-900"
-                          >
-                            {invoice.invoice_number}
-                          </Link>
-                        </td>
-
-                        <td className="px-5 py-4 text-sm text-slate-800">
-                          {invoice.customer_name || "No customer"}
-                        </td>
-
-                        <td className="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
-                          {formatDate(invoice.issue_date)}
-                        </td>
-
-                        <td className="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
-                          {formatDate(invoice.due_date)}
-                        </td>
-
-                        <td className="whitespace-nowrap px-5 py-4">
-                          <StatusBadge status={invoice.status} />
-                        </td>
-
-                        <td className="whitespace-nowrap px-5 py-4 text-right text-sm font-semibold text-slate-900">
-                          {formatMoney(total)}
-                        </td>
-
-                        <td className="whitespace-nowrap px-5 py-4 text-right text-sm font-semibold text-slate-900">
-                          {formatMoney(outstanding)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+    <main className="mx-auto max-w-[1600px] space-y-4 px-4 py-5 sm:px-6 lg:px-8">
+      <WorkspaceHeader title="Invoices" eyebrow={registerScopeLabel(effectiveScope)} description="Find invoices, review draft work and follow up outstanding payments." actions={<>
+        {canPrepare&&["all","service"].includes(effectiveScope)&&<Link href="/invoices/from-job" className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#103d2e] px-4 py-2 text-sm font-semibold text-white">Prepare job invoices <ArrowRight size={16}/></Link>}
+        <select aria-label="Reporting period" className={registerControl} value={period} onChange={e=>{setPeriod(e.target.value as PeriodKey);setPage(1);}}>{Object.entries(PERIOD_LABELS).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select>
+      </>} />
+      {period === "custom" && <div className="flex flex-wrap items-end gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-raised)] p-3">
+        <label className="text-sm font-semibold">From <input type="date" className={`${registerControl} ml-2`} value={customStart} max={customEnd || undefined} onChange={e=>{setCustomStart(e.target.value);setPage(1);}}/></label>
+        <label className="text-sm font-semibold">To <input type="date" className={`${registerControl} ml-2`} value={customEnd} min={customStart || undefined} onChange={e=>{setCustomEnd(e.target.value);setPage(1);}}/></label>
+        {customStart && customEnd && customStart>customEnd && <p role="alert" className="text-sm text-red-700">The end date must be on or after the start date.</p>}
+      </div>}
+      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+      {!loading && totalCount !== null && totalCount>invoices.length && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Showing the newest {invoices.length} of {totalCount} accessible invoices. All figures and searches cover loaded records only.</p>}
+      {!loading && !error && invoices.some(row=>invoiceBalance(row)===null || (row.status!=="draft" && row.status!=="void" && invoiceAmount(row.total)===null)) && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Some invoice balances or statuses are unavailable. Totals may be incomplete; review the affected records before making financial decisions.</p>}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <button type="button" className="rounded-xl border border-[var(--border)] bg-[var(--surface-raised)] p-4 text-left hover:border-emerald-600" onClick={()=>showAllDates("outstanding")}><p className="text-xs font-semibold text-[var(--text-secondary)]">Outstanding · all loaded dates</p><p className="mt-2 text-2xl font-bold tabular-nums">{loading || error ? "–" : formatMoney(outstandingBalance)}</p><p className="mt-1 flex items-center gap-1 text-xs font-semibold text-[var(--text-secondary)]">{outstandingAll.length} invoices <ArrowRight size={13}/></p></button>
+        <button type="button" className="rounded-xl border border-red-200 bg-[var(--surface-raised)] p-4 text-left hover:border-red-500" onClick={()=>showAllDates("due")}><p className="text-xs font-semibold text-red-700 dark:text-red-300">Overdue · all loaded dates</p><p className="mt-2 text-2xl font-bold tabular-nums text-red-700 dark:text-red-300">{loading || error ? "–" : formatMoney(overdueBalance)}</p><p className="mt-1 flex items-center gap-1 text-xs font-semibold text-[var(--text-secondary)]">{overdueAll.length} invoices to review <ArrowRight size={13}/></p></button>
       </div>
+      <section aria-label="Reporting period totals">
+        <div className="mb-2 flex flex-wrap justify-between gap-1 text-xs text-[var(--text-secondary)]"><span className="font-semibold">{selectedPeriodLabel}</span><span>Invoice ledger only; paid figure counts fully paid invoices by payment date, not all receipts.</span></div>
+        <div className="ui-compact-metrics">
+          <SummaryCard label="Approved / issued value" value={loading || error ? "–" : formatMoney(totals.totalInvoiced)} trend={loading || error || totals.incomplete || previousTotals?.incomplete || (totalCount!==null && totalCount>invoices.length) ? null : calculateTrend(totals.totalInvoiced,previousTotals?.totalInvoiced)}/>
+          <SummaryCard label="Outstanding on period invoices" value={loading || error ? "–" : formatMoney(totals.outstanding)} trend={null}/>
+          <SummaryCard label="Fully paid in period" value={loading || error ? "–" : formatMoney(totals.paid)} trend={loading || error || totals.incomplete || previousTotals?.incomplete || (totalCount!==null && totalCount>invoices.length) ? null : calculateTrend(totals.paid,previousTotals?.paid)}/>
+          <SummaryCard label="Draft invoices" value={loading || error ? "–" : String(totals.drafts)} trend={null}/>
+        </div>
+      </section>
+      <section aria-label="Invoice register" className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-raised)] shadow-sm">
+        <RegisterControls views={views} selected={statusFilter} onView={selectView} search={searchTerm} onSearch={value=>{setSearchTerm(value);setPage(1);}} loading={loading} onRefresh={()=>void loadInvoices()} placeholder="Find invoice or customer">
+          <select aria-label="Sort invoices" value={sort} onChange={e=>{setSort(e.target.value);setPage(1);}} className={registerControl}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="due">Earliest due date</option><option value="balance">Largest balance</option></select>
+          <button type="button" className={registerControl} onClick={()=>{selectView("all");setSearchTerm("");setSort("newest");}}>Clear</button>
+        </RegisterControls>
+        {loading ? <p role="status" className="p-12 text-center text-[var(--text-secondary)]">Loading invoices…</p> : !window.rows.length ? <p className="p-12 text-center text-[var(--text-secondary)]">{error?"Unable to load invoices. Use refresh to retry.":"No matching invoices. Change the search, dates or status."}</p> :
+          <>
+            <div aria-hidden="true" className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,.9fr)_minmax(0,.75fr)_minmax(0,.75fr)_24px] gap-3 bg-[var(--surface-muted)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)] xl:grid"><span>Invoice / status</span><span>Customer</span><span>Issued / due</span><span>Total</span><span>Outstanding</span><span/></div>
+            <ul className="divide-y divide-[var(--border)]">
+              {window.rows.map(row=>{const balance=invoiceBalance(row);const overdue=invoiceIsOverdue(row,today);return <li key={row.id}><Link href={scopedRegisterHref(`/invoices/${row.id}`,effectiveScope)} prefetch={false} className="group grid gap-2 px-4 py-3.5 text-sm hover:bg-[var(--surface-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-emerald-600 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,.9fr)_minmax(0,.75fr)_minmax(0,.75fr)_24px] xl:items-center xl:gap-3">
+                <div className="min-w-0"><p className="font-bold break-words">{row.invoice_number}</p><div className="mt-1"><StatusBadge status={row.status}/></div></div>
+                <p className="min-w-0 font-semibold break-words">{row.customer_name || "No customer"}</p>
+                <div><p>{formatDate(row.issue_date)}</p><p className={`mt-1 text-xs ${overdue?"font-semibold text-red-700 dark:text-red-300":"text-[var(--text-secondary)]"}`}>{overdue?"Overdue ":"Due "}{formatDate(row.due_date)}</p></div>
+                <div><p className="text-xs text-[var(--text-muted)] xl:hidden">Total</p><p className="font-semibold tabular-nums">{invoiceAmount(row.total)===null ? "—" : formatMoney(invoiceAmount(row.total)!)}</p></div>
+                <div><p className="text-xs text-[var(--text-muted)] xl:hidden">Outstanding</p><p className={`font-bold tabular-nums ${overdue?"text-red-700 dark:text-red-300":""}`}>{balance===null?"Unavailable":normaliseRegisterStatus(row.status)==="draft"?"Draft":formatMoney(balance)}</p></div>
+                <ArrowRight size={17} className="hidden text-[var(--text-muted)] xl:block"/>
+              </Link></li>})}
+            </ul>
+            <RegisterPager page={window.currentPage} pages={window.pages} first={window.first} last={window.last} count={filteredInvoices.length} size={pageSize} onPage={setPage} onSize={n=>{setPageSize(n);setPage(1);}}/>
+          </>}
+      </section>
     </main>
   );
 }
@@ -443,24 +273,6 @@ function SummaryCard({
   );
 }
 
-function TableHeading({
-  children,
-  align = "left",
-}: {
-  children: React.ReactNode;
-  align?: "left" | "right";
-}) {
-  return (
-    <th
-      className={`px-5 py-3 text-xs font-semibold uppercase tracking-wide text-slate-500 ${
-        align === "right" ? "text-right" : "text-left"
-      }`}
-    >
-      {children}
-    </th>
-  );
-}
-
 function StatusBadge({ status }: { status: string }) {
   const normalised = normaliseStatus(status);
 
@@ -485,43 +297,11 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-function calculateTotals(
-  invoices: InvoiceRow[],
-  range: DateRange,
-): InvoiceTotals {
-  const issuedInRange = invoices.filter((invoice) =>
-    isDateInRange(invoice.issue_date, range),
+function calculateTotals(invoices: InvoiceRow[], range: DateRange): InvoiceTotals {
+  return invoiceRegisterTotals(
+    invoices.filter(row=>isDateInRange(row.issue_date,range)),
+    invoices.filter(row=>normaliseRegisterStatus(row.status)==="paid" && isDateInRange(row.paid_at,range)),
   );
-
-  const paidInRange = invoices.filter(
-    (invoice) =>
-      normaliseStatus(invoice.status) === "paid" &&
-      isDateInRange(invoice.paid_at, range),
-  );
-
-  return {
-    totalInvoiced: issuedInRange.reduce(
-      (total, invoice) => total + asNumber(invoice.total),
-      0,
-    ),
-    outstanding: issuedInRange.reduce(
-      (total, invoice) =>
-        total +
-        Math.max(
-          0,
-          asNumber(invoice.total) - asNumber(invoice.amount_paid),
-        ),
-      0,
-    ),
-    paid: paidInRange.reduce(
-      (total, invoice) =>
-        total + asNumber(invoice.amount_paid || invoice.total),
-      0,
-    ),
-    drafts: issuedInRange.filter(
-      (invoice) => normaliseStatus(invoice.status) === "draft",
-    ).length,
-  };
 }
 
 function getDateRange(
@@ -732,28 +512,3 @@ function displayStatus(value: string) {
     .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-function asNumber(value: unknown) {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function formatMoney(value: number) {
-  return new Intl.NumberFormat("en-GB", {
-    style: "currency",
-    currency: "GBP",
-  }).format(value);
-}
-
-function formatDate(value: string | null) {
-  const date = parseDateOnly(value);
-
-  if (!date) {
-    return value || "—";
-  }
-
-  return new Intl.DateTimeFormat("en-GB").format(date);
-}

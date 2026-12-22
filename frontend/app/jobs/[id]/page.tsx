@@ -3,6 +3,7 @@
 import FieldRolePageGate from "@/Components/auth/field-role-page-gate";
 import { useRegionalFormatters } from "@/lib/client/use-regional-formatters";
 import Link from "next/link";
+import { invoiceQueueHref } from "@/lib/service/invoice-workflow";
 import { useParams, useRouter } from "next/navigation";
 import {
   FormEvent,
@@ -15,6 +16,7 @@ import { supabase } from "@/lib/supabase";
 import { loadActiveCompany } from "@/lib/company-context-client";
 import { useNavigationUser } from "@/Components/navigation/use-navigation-user";
 import { getDemoPresentationIdentity, getDemoTeam, isDemoCompany } from "@/lib/demo-presentation";
+import { invoiceBlockReason } from "@/lib/service/workflow";
 import Card from "../../../Components/ui/Card";
 
 type RelatedCustomer = {
@@ -401,7 +403,6 @@ function JobDetailPageContent() {
   const [partsUsed, setPartsUsed] = useState<JobPart[]>([]);
   const [stockItems, setStockItems] = useState<StockItemOption[]>([]);
   const [linkedInvoice, setLinkedInvoice] = useState<LinkedInvoice | null>(null);
-  const [creatingInvoice, setCreatingInvoice] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -456,6 +457,16 @@ function JobDetailPageContent() {
         entry.engineer_name === currentEngineer
     ) ?? null;
 
+  const hasRunningTimer = labourEntries.some((entry) => entry.entry_status === "running");
+  const dirty = Boolean(job && (status !== (job.status ?? "open") || priority !== (job.priority ?? "normal") || engineerName !== (job.engineer_name ?? "") || machineHours !== (job.machine_hours == null ? "" : String(job.machine_hours)) || faultReported !== (job.fault_reported ?? "") || diagnosis !== (job.diagnosis ?? "") || workCarriedOut !== (job.work_carried_out ?? "") || internalNotes !== (job.internal_notes ?? "")));
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
   const totalLabourHours = useMemo(
     () =>
       labourEntries.reduce(
@@ -509,8 +520,10 @@ const totalPartsValue = useMemo(
 const totalPartsProfit =
   totalPartsValue - totalPartsCost;
 
+  const invoiceBlocked = invoiceBlockReason({ savedStatus: job?.status ?? "", draftStatus: status, dirty, timersRunning: hasRunningTimer, labourValue: totalLabourValue, partsValue: totalPartsValue, allowAdditionalCharges:true });
+
   const loadPageData = useCallback(
-    async (showFullLoader = true) => {
+    async (showFullLoader = true, preserveDraft = false) => {
       if (showFullLoader) {
         setLoading(true);
       } else {
@@ -730,6 +743,7 @@ const totalPartsProfit =
           .filter((name) => name.length > 0)
       );
 
+      if (!preserveDraft) {
       setStatus(loadedJob.status ?? "open");
       setPriority(loadedJob.priority ?? "normal");
       setEngineerName(loadedJob.engineer_name ?? "");
@@ -745,6 +759,7 @@ const totalPartsProfit =
       setDiagnosis(loadedJob.diagnosis ?? "");
       setWorkCarriedOut(loadedJob.work_carried_out ?? "");
       setInternalNotes(loadedJob.internal_notes ?? "");
+      }
 
       setLoading(false);
       setRefreshing(false);
@@ -797,7 +812,7 @@ const totalPartsProfit =
 
     if (
       status === "completed" &&
-      runningEntry
+      hasRunningTimer
     ) {
       setErrorMessage(
         "Stop the running labour timer before completing the job."
@@ -913,7 +928,7 @@ const totalPartsProfit =
 
     setTimerBusy(false);
     showSuccess("Labour timer started.");
-    await loadPageData(false);
+    await loadPageData(false, true);
   }
 
   async function handleStopTimer() {
@@ -964,7 +979,7 @@ const totalPartsProfit =
     showSuccess(
       `Labour timer stopped at ${hours.toFixed(2)} hours.`
     );
-    await loadPageData(false);
+    await loadPageData(false, true);
   }
 
   function openAddLabourModal() {
@@ -1170,7 +1185,7 @@ const totalPartsProfit =
     setLabourModalOpen(false);
     setLabourForm({ ...emptyLabourForm, engineerName: currentEngineer, hourlyRate: String(defaultHourlyRate) });
 
-    await loadPageData(false);
+    await loadPageData(false, true);
   }
 
   async function handleDeleteLabour(entry: LabourEntry) {
@@ -1202,7 +1217,7 @@ const totalPartsProfit =
 
     setDeletingLabourId(null);
     showSuccess("Labour entry deleted.");
-    await loadPageData(false);
+    await loadPageData(false, true);
   }
 function openAddPartModal() {
   setPartForm(emptyPartForm);
@@ -1319,7 +1334,7 @@ async function handleSavePart(
   setPartModalOpen(false);
   setPartForm(emptyPartForm);
 
-  await loadPageData(false);
+  await loadPageData(false, true);
 }
 
 async function handleDeletePart(part: JobPart) {
@@ -1351,108 +1366,15 @@ async function handleDeletePart(part: JobPart) {
 
   setDeletingPartId(null);
   showSuccess("Part removed from job.");
-  await loadPageData(false);
+  await loadPageData(false, true);
 }
 
-async function handleCreateInvoice() {
-  if (!job) return;
-
-  if (linkedInvoice) {
-    router.push(`/invoices/${linkedInvoice.id}`);
-    return;
-  }
-
-  if (status !== "completed") {
-    setErrorMessage(
-      "Save the job as completed before creating an invoice."
-    );
-    return;
-  }
-
-  if (runningEntry) {
-    setErrorMessage(
-      "Stop the running labour timer before creating an invoice."
-    );
-    return;
-  }
-
-  if (totalLabourValue <= 0 && totalPartsValue <= 0) {
-    setErrorMessage(
-      "Add billable labour or parts before creating the invoice."
-    );
-    return;
-  }
-
-  setCreatingInvoice(true);
-  setErrorMessage("");
-  setSuccessMessage("");
-
-  try {
-    const activeCompany = await loadActiveCompany();
-
-    if (job.invoice_status !== "ready") {
-      const { error: readyError } = await supabase
-        .from("jobs")
-        .update({
-          status: "completed",
-          invoice_status: "ready",
-          completed_date:
-            job.completed_date ?? new Date().toISOString(),
-        })
-        .eq("id", jobId)
-        .eq("company_id", activeCompany.id);
-
-      if (readyError) {
-        throw new Error(readyError.message);
-      }
-    }
-
-    const response = await fetch(
-      `/api/office/invoices/from-job/${jobId}`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          vatRate: 20,
-          dueInDays: 7,
-          paymentTerms: "Payment due within 7 days",
-        }),
-      }
-    );
-
-    const body = (await response.json()) as {
-      invoice?: {
-        id?: string;
-      };
-      error?: string;
-    };
-
-    if (
-      response.status === 409 &&
-      body.invoice?.id
-    ) {
-      router.push(`/invoices/${body.invoice.id}`);
-      return;
-    }
-
-    if (!response.ok || !body.invoice?.id) {
-      throw new Error(
-        body.error ?? "Unable to create the invoice."
-      );
-    }
-
-    router.push(`/invoices/${body.invoice.id}`);
-  } catch (error) {
-    setErrorMessage(
-      error instanceof Error
-        ? error.message
-        : "Unable to create the invoice."
-    );
-  } finally {
-    setCreatingInvoice(false);
-  }
+function handleCreateInvoice() {
+  if(!job)return;
+  if(linkedInvoice){router.push(`/invoices/${linkedInvoice.id}`);return;}
+  if(invoiceBlocked){setErrorMessage(invoiceBlocked);return;}
+  if(activeCompanyId!==userState.activeCompany?.id){setErrorMessage("The active company changed. Reopen the job.");return;}
+  router.push(invoiceQueueHref(jobId));
 }
   if (loading) {
     return (
@@ -1540,15 +1462,27 @@ async function handleCreateInvoice() {
               </span>
             </div>
 
-            <p className="mt-2 text-slate-600 dark:text-slate-400">
-              {customerName} · {machineName}
+            <p className="mt-2 flex flex-wrap items-center gap-x-2 text-sm text-slate-600 dark:text-slate-400">
+              {customer?.id ? <Link className="font-semibold hover:underline" href={`/customers/${customer.id}`}>{customerName}</Link> : customerName}
+              <span aria-hidden="true">·</span>
+              {customer?.id && machine?.id ? <Link className="font-semibold hover:underline" href={`/customers/${customer.id}/machines/${machine.id}`}>{machineName}</Link> : machineName}
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-3 self-start">
+        </div>
+        <div className="ag-job-toolbar">
+          <nav aria-label="Job card sections" className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
+            {[
+              ["job-control", "Details"], ["job-fault", "Fault"], ["job-diagnosis", "Diagnosis"],
+              ["job-work", "Work done"], ["job-notes", "Notes"], ["job-labour", `Labour (${totalLabourHours.toFixed(1)}h)`],
+              ["job-parts", `Parts (${partsUsed.length})`], ["job-invoice", "Invoice"],
+            ].map(([id, label]) => <a key={id} href={`#${id}`} className="ag-section-link whitespace-nowrap">{label}</a>)}
+          </nav>
+          <div className="flex flex-wrap items-center gap-2">
+            {dirty && <span role="status" className="text-xs font-semibold text-amber-700 dark:text-amber-300">Unsaved changes</span>}
             <button
               type="button"
-              onClick={() => void loadPageData(false)}
+              onClick={() => { if (!dirty || window.confirm("Discard unsaved job changes and refresh?")) void loadPageData(false); }}
               disabled={
                 refreshing || savingJob || timerBusy
               }
@@ -1580,20 +1514,20 @@ async function handleCreateInvoice() {
                 type="button"
                 onClick={() => void handleCreateInvoice()}
                 disabled={
-                  creatingInvoice ||
                   savingJob ||
                   refreshing ||
-                  timerBusy
+                  timerBusy || Boolean(invoiceBlocked)
                 }
                 className="rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {creatingInvoice
-                  ? "Creating..."
-                  : "Create Invoice"}
+                Prepare invoice
               </button>
             ) : null}
           </div>
         </div>
+
+        {status === "completed" && <Link href={`/office/completions?job=${encodeURIComponent(job?.job_number??"")}`} className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-[#24745a] hover:underline">Check completion review</Link>}
+        {!linkedInvoice && status === "completed" && invoiceBlocked && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{invoiceBlocked}</p>}
 
         {errorMessage && (
           <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-medium text-red-700">
@@ -1614,7 +1548,7 @@ async function handleCreateInvoice() {
               onSubmit={handleSaveJob}
               className="space-y-5"
             >
-              <Card>
+              <Card id="job-control" className="ag-section-target">
                 <div className="border-b pb-4">
                   <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                     Job Control
@@ -1737,7 +1671,7 @@ async function handleCreateInvoice() {
                 </div>
               </Card>
 
-              <Card>
+              <Card id="job-fault" className="ag-section-target">
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                   Fault Reported
                 </h2>
@@ -1759,7 +1693,7 @@ async function handleCreateInvoice() {
                 />
               </Card>
 
-              <Card>
+              <Card id="job-diagnosis" className="ag-section-target">
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                   Diagnosis
                 </h2>
@@ -1780,7 +1714,7 @@ async function handleCreateInvoice() {
                 />
               </Card>
 
-              <Card>
+              <Card id="job-work" className="ag-section-target">
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                   Work Carried Out
                 </h2>
@@ -1801,7 +1735,7 @@ async function handleCreateInvoice() {
                 />
               </Card>
 
-              <Card>
+              <Card id="job-notes" className="ag-section-target">
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                   Internal Notes
                 </h2>
@@ -1823,7 +1757,7 @@ async function handleCreateInvoice() {
               </Card>
             </form>
 
-            <Card>
+            <Card id="job-labour" className="ag-section-target">
               <div className="flex flex-col gap-4 border-b pb-5 md:flex-row md:items-center md:justify-between">
                 <div>
                   <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
@@ -2096,7 +2030,7 @@ async function handleCreateInvoice() {
                 )}
               </div>
             </Card>
-            <Card>
+            <Card id="job-parts" className="ag-section-target">
   <div className="flex flex-col gap-4 border-b pb-5 md:flex-row md:items-center md:justify-between">
     <div>
       <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
@@ -2325,7 +2259,7 @@ async function handleCreateInvoice() {
           </div>
 
           <aside className="space-y-5">
-            <Card>
+            <Card id="job-customer" className="ag-section-target">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                 Customer
               </h2>
@@ -2392,7 +2326,7 @@ async function handleCreateInvoice() {
               </div>
             </Card>
 
-            <Card>
+            <Card id="job-machine" className="ag-section-target">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                 Machine
               </h2>
@@ -2432,9 +2366,9 @@ async function handleCreateInvoice() {
                   </div>
                 )}
 
-                {machine?.id && (
+                {machine?.id && customer?.id && (
                   <Link
-                    href={`/machines/${machine.id}`}
+                    href={`/customers/${customer.id}/machines/${machine.id}`}
                     className="mt-4 inline-flex font-semibold text-[#103d2e] hover:underline"
                   >
                     View Machine →
@@ -2443,7 +2377,7 @@ async function handleCreateInvoice() {
               </div>
             </Card>
 
-            <Card>
+            <Card id="job-invoice" className="ag-section-target">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                 Job Dates
               </h2>
@@ -2537,8 +2471,7 @@ async function handleCreateInvoice() {
                       {totalLabourValue <= 0 &&
                         totalPartsValue <= 0 && (
                           <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                            Add billable labour or parts before
-                            creating the invoice.
+                            No billable labour or parts recorded. Review the job or enter any agreed additional charge in invoice preparation.
                           </p>
                         )}
 
@@ -2548,15 +2481,11 @@ async function handleCreateInvoice() {
                           void handleCreateInvoice()
                         }
                         disabled={
-                          creatingInvoice ||
-                          totalLabourValue <= 0 &&
-                            totalPartsValue <= 0
+                          savingJob || refreshing || timerBusy || Boolean(invoiceBlocked)
                         }
                         className="w-full rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        {creatingInvoice
-                          ? "Creating Invoice..."
-                          : "Create Invoice"}
+                        Prepare invoice
                       </button>
                     </div>
                   ) : (

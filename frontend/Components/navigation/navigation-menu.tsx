@@ -1,11 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useEnquiryCount } from "./use-enquiry-count";
 
 import { administrationItems, financeNavigationItems } from "./navigation-data";
 import SidebarIcon from "./sidebar-icon";
+import { moduleKeyForPath } from "@/lib/modules/routes";
+import { bestNavigationHref, isLinkActive } from "./navigation-match";
+export { isLinkActive } from "./navigation-match";
 import type {
   AdministrationItem,
   NavigationItem,
@@ -21,6 +24,9 @@ type NavigationMenuProps = {
   userState: UserNavigationState;
   loading: boolean;
   onNavigate?: () => void;
+  compact?: boolean;
+  onExpand?: () => void;
+  mobile?: boolean;
 };
 
 type SectionKey = "work" | "customers" | "sales" | "parts" | "reporting" | "finance" | "administration";
@@ -30,8 +36,11 @@ export default function NavigationMenu({
   userState,
   loading,
   onNavigate,
+  compact = false,
+  onExpand,
+  mobile = false,
 }: NavigationMenuProps) {
-  const { allowed: canViewEnquiries, newCount: enquiryCount } = useEnquiryCount(userState, loading);
+  const { allowed: canViewEnquiries, newCount: enquiryCount } = useEnquiryCount(userState, loading, mobile);
   const canViewMoney = canViewFinancialInformation(userState);
   const fieldRole = isFieldRole(userState.role);
 
@@ -183,154 +192,70 @@ const primaryItems = useMemo<NavigationItem[]>(() => {
     });
   }, [hasFullAccess, userState.enabledFeatures, userState.permissions]);
 
-  const sectionIsActive = (items: NavigationItem[]) =>
-    items.some((item) => isLinkActive(pathname, item.href));
-
-  const [openSections, setOpenSections] = useState<Record<SectionKey, boolean>>({
-    work: sectionIsActive(workItems),
-    customers: sectionIsActive(customerItems),
-    sales: sectionIsActive(salesItems),
-    parts: sectionIsActive(partsItems),
-    reporting: sectionIsActive(reportingItems),
-    finance: pathname.startsWith("/administration/finance"),
-    administration: (pathname.startsWith("/administration") && !pathname.startsWith("/administration/finance")) || pathname.startsWith("/settings/"),
+  // Surface only links already permitted by the existing role/feature rules.
+  // A disabled module is never a shortcut.
+  const available = <T extends NavigationItem>(items: T[]): T[] => items.filter(item => {
+    const feature = moduleKeyForPath(item.href.split("?")[0]);
+    return !feature || userState.enabledFeatures.includes(feature);
   });
+  const allSections: { key: SectionKey; label: string; icon: NavigationItem["icon"]; items: NavigationItem[] }[] = [
+    { key: "work", label: "Service", icon: "jobs", items: available(workItems) },
+    { key: "customers", label: "Customers & fleet", icon: "machines", items: available(customerItems) },
+    { key: "sales", label: "Machinery sales", icon: "sales", items: available(salesItems) },
+    { key: "parts", label: "Parts & purchasing", icon: "stock", items: available(partsItems) },
+    { key: "finance", label: "Finance", icon: "billing", items: !loading && canUseFinancialControl && canViewMoney ? financeNavigationItems : [] },
+    { key: "reporting", label: "Reporting & intelligence", icon: "reports", items: available(reportingItems) },
+    { key: "administration", label: "Administration", icon: "administration", items: !loading ? available(visibleAdministrationItems) : [] },
+  ];
+  const platformItems: NavigationItem[] = !loading && ["super_admin", "platform_admin"].includes(userState.platformRole ?? "")
+    ? [{ name: "Platform", href: "/platform", icon: "platform" }] : [];
+  const fieldItems: NavigationItem[] = [...primaryItems, { name: "My Jobs", href: "/technician", icon: "jobs" }];
+  // Common operational destinations are one click away; other links stay in departments.
+  const directHrefs = ["/jobs", "/calendar", "/customers", "/machines", "/stock"];
+  const directItems = directHrefs.flatMap(href => allSections.flatMap(s => s.items).filter(i => i.href === href));
+  const directSet = new Set(directItems.map(i => i.href));
+  const sections = allSections.map(s => ({ ...s, items: s.items.filter(i => !directSet.has(i.href)) })).filter(s => s.items.length);
+  const allItems = fieldRole ? fieldItems : [...primaryItems, ...directItems, ...sections.flatMap(s => s.items), ...platformItems];
+  const activeHref = bestNavigationHref(pathname, allItems.map(item => item.href));
+  const activeSection = sections.find(s => s.items.some(i => i.href === activeHref))?.key ?? null;
+  const [opened, setOpened] = useState<SectionKey | null>(null);
+  const [manual, setManual] = useState(false);
+  useEffect(() => { setManual(false); }, [pathname]);
+  const openSection = manual ? opened : activeSection;
+  const [query, setQuery] = useState("");
+  const searchId = useId();
+  const matches = query.trim() ? allItems.filter(i => `${i.name} ${i.href}`.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 16) : [];
+  const navigate = () => { setQuery(""); onNavigate?.(); };
 
-  useEffect(() => {
-    setOpenSections((current) => ({
-      ...current,
-      work: current.work || sectionIsActive(workItems),
-      customers: current.customers || sectionIsActive(customerItems),
-      sales: current.sales || sectionIsActive(salesItems),
-      parts: current.parts || sectionIsActive(partsItems),
-      reporting: current.reporting || sectionIsActive(reportingItems),
-      finance: current.finance || pathname.startsWith("/administration/finance"),
-      administration: current.administration || ((pathname.startsWith("/administration") && !pathname.startsWith("/administration/finance")) || pathname.startsWith("/settings/")),
-    }));
-  }, [pathname, workItems, customerItems, salesItems, partsItems, reportingItems]);
-
-  // Search only destinations already available to this user's role and enabled modules.
-  // This is a navigation convenience, never an authorisation mechanism.
-  const [navigationQuery, setNavigationQuery] = useState("");
-  const searchableItems = useMemo(() => {
-    const permitted = fieldRole
-      ? primaryItems
-      : [
-          ...primaryItems, ...workItems, ...customerItems, ...salesItems,
-          ...partsItems, ...reportingItems,
-          ...(!loading && canUseFinancialControl && canViewMoney ? financeNavigationItems : []),
-          ...(!loading ? visibleAdministrationItems : []),
-          ...(!loading && (userState.platformRole === "super_admin" || userState.platformRole === "platform_admin")
-            ? [{ name: "Platform", href: "/platform", icon: "platform" as const }] : []),
-        ];
-    return permitted.filter((item, index, all) => all.findIndex((other) => other.href === item.href) === index);
-  }, [fieldRole, primaryItems, workItems, customerItems, salesItems, partsItems, reportingItems,
-      loading, canUseFinancialControl, canViewMoney, visibleAdministrationItems, userState.platformRole]);
-  const matchingItems = navigationQuery.trim()
-    ? searchableItems.filter((item) =>
-        `${item.name} ${item.href}`.toLowerCase().includes(navigationQuery.trim().toLowerCase()),
-      ).slice(0, 12)
-    : [];
-  const navigationSearch = (
-    <div className="mb-4">
-      <label htmlFor="agricore-nav-search" className="sr-only">Find a page</label>
-      <input
-        id="agricore-nav-search"
-        type="search"
-        value={navigationQuery}
-        onChange={(event) => setNavigationQuery(event.target.value)}
-        placeholder="Find a page…"
-        autoComplete="off"
-        className="w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2.5 text-sm text-white placeholder:text-white/60 focus:border-emerald-300 focus:outline-none focus:ring-2 focus:ring-emerald-300/40"
-      />
-      {navigationQuery.trim() && (
-        <div className="mt-2 space-y-1" aria-label="Matching pages">
-          {matchingItems.length ? matchingItems.map((item) => (
-            <NavigationLink
-              key={item.href}
-              item={item}
-              isActive={isLinkActive(pathname, item.href)}
-              onNavigate={() => { setNavigationQuery(""); onNavigate?.(); }}
-            />
-          )) : <p className="px-3 py-2 text-xs text-white/70">No matching pages</p>}
-        </div>
-      )}
-    </div>
-  );
-
-  function toggleSection(section: SectionKey) {
-    setOpenSections((current) => ({ ...current, [section]: !current[section] }));
-  }
-
-  if (fieldRole) {
-    const fieldItems: NavigationItem[] = [
-      ...primaryItems,
-      { name: "My Jobs", href: "/technician", icon: "jobs" },
-    ];
-    return (
-      <nav className="flex-1 overflow-y-auto overscroll-contain px-3 py-5">
-        {navigationSearch}
-        {!navigationQuery.trim() && <div className="space-y-1">
-          {fieldItems.map((item) => (
-            <NavigationLink
-              key={item.name}
-              item={item}
-              isActive={isLinkActive(pathname, item.href)}
-              onNavigate={onNavigate}
-            />
-          ))}
-        </div>}
-      </nav>
-    );
-  }
+  const link = (item: NavigationItem) => <NavigationLink key={item.href} item={item}
+    isActive={item.href === activeHref} onNavigate={navigate} compact={compact}/>;
 
   return (
-    <nav className="flex-1 overflow-y-auto overscroll-contain px-3 py-5">
-      {navigationSearch}
-      {!navigationQuery.trim() && <><div className="space-y-1">
-        {primaryItems.map((item) => (
-          <NavigationLink
-            key={item.name}
-            item={item}
-            isActive={isLinkActive(pathname, item.href)}
-            onNavigate={onNavigate}
-          />
-        ))}
-      </div>
-
-      <div className="mt-5 space-y-2 border-t border-white/10 pt-4">
-        {workItems.length > 0 ? <NavigationSection label="Work" icon="jobs" items={workItems} pathname={pathname} badge={canViewEnquiries && !openSections.work && (enquiryCount ?? 0) > 0 ? `${enquiryCount} new` : undefined} open={openSections.work} onToggle={() => toggleSection("work")} onNavigate={onNavigate} /> : null}
-        {customerItems.length > 0 ? <NavigationSection label="Customers & Machinery" icon="machines" items={customerItems} pathname={pathname} open={openSections.customers} onToggle={() => toggleSection("customers")} onNavigate={onNavigate} /> : null}
-        {salesItems.length > 0 ? <NavigationSection label="Machinery Sales" icon="sales" items={salesItems} pathname={pathname} open={openSections.sales} onToggle={() => toggleSection("sales")} onNavigate={onNavigate} badge="Enterprise" /> : null}
-        {partsItems.length > 0 ? <NavigationSection label="Parts & Purchasing" icon="stock" items={partsItems} pathname={pathname} open={openSections.parts} onToggle={() => toggleSection("parts")} onNavigate={onNavigate} /> : null}
-        {reportingItems.length > 0 ? <NavigationSection label="Commercial & Reporting" icon="reports" items={reportingItems} pathname={pathname} open={openSections.reporting} onToggle={() => toggleSection("reporting")} onNavigate={onNavigate} /> : null}
-        {!loading && canUseFinancialControl && canViewMoney ? <NavigationSection label="Finance" icon="billing" items={financeNavigationItems} pathname={pathname} open={openSections.finance} onToggle={() => toggleSection("finance")} onNavigate={onNavigate} badge="Enterprise" /> : null}
-      </div>
-
-      {!loading &&
-        (userState.platformRole === "super_admin" || userState.platformRole === "platform_admin") ? (
-          <div className="mt-5 border-t border-white/10 pt-4">
-            <NavigationLink
-              item={{ name: "Platform", href: "/platform", icon: "platform" }}
-              isActive={pathname.startsWith("/platform")}
-              onNavigate={onNavigate}
-            />
-          </div>
-        ) : null}
-
-      {!loading && visibleAdministrationItems.length > 0 ? (
-        <div className="mt-5 border-t border-white/10 pt-4">
-          <NavigationSection
-            label="Administration"
-            icon="administration"
-            items={visibleAdministrationItems}
-            pathname={pathname}
-            open={openSections.administration}
-            onToggle={() => toggleSection("administration")}
-            onNavigate={onNavigate}
-          />
-        </div>
-      ) : null}</>}
+    <nav aria-label="Workspace navigation" className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${compact ? "px-2 py-2" : "px-3 py-3"}`}>
+      {!compact && <div className="mb-3">
+        <label htmlFor={searchId} className="sr-only">Find a page</label>
+        <input id={searchId} type="search" value={query} onChange={e => setQuery(e.target.value)}
+          placeholder="Find a page…" autoComplete="off"
+          className="w-full rounded-lg border border-white/15 bg-white/8 px-3 py-2 text-sm text-white placeholder:text-white/55 focus:outline-none focus:ring-2 focus:ring-emerald-300/60"/>
+      </div>}
+      {query.trim() && !compact ? (
+        <div className="space-y-1">{matches.length ? matches.map(link) : <p className="px-3 py-2 text-xs text-white/70">No matching pages</p>}</div>
+      ) : <>
+        <div className="space-y-0.5">{(fieldRole ? fieldItems : primaryItems).map(link)}</div>
+        {!fieldRole && <>
+          {directItems.length > 0 && <div className="mt-3 space-y-0.5 border-t border-white/10 pt-3">{directItems.map(link)}</div>}
+          {sections.length > 0 && <div className="mt-3 space-y-0.5 border-t border-white/10 pt-3">
+            {sections.map(section => <NavigationSection key={section.key} label={section.label} icon={section.icon}
+              items={section.items} activeHref={activeHref} open={!compact && openSection === section.key}
+              compact={compact} onToggle={() => {
+                if (compact) { onExpand?.(); setOpened(section.key); setManual(true); return; }
+                setOpened(openSection === section.key ? null : section.key); setManual(true);
+              }} onNavigate={navigate}
+              badge={section.key === "work" && openSection !== "work" && (enquiryCount ?? 0) > 0 ? String(enquiryCount) : undefined}/>)}
+          </div>}
+          {platformItems.length > 0 && <div className="mt-3 border-t border-white/10 pt-3">{platformItems.map(link)}</div>}
+        </>}
+      </>}
     </nav>
   );
 }
@@ -339,7 +264,8 @@ function NavigationSection({
   label,
   icon,
   items,
-  pathname,
+  activeHref,
+  compact,
   open,
   onToggle,
   onNavigate,
@@ -348,47 +274,50 @@ function NavigationSection({
   label: string;
   icon: NavigationItem["icon"];
   items: Array<NavigationItem | AdministrationItem>;
-  pathname: string;
+  activeHref: string | null;
+  compact: boolean;
   open: boolean;
   onToggle: () => void;
   onNavigate?: () => void;
   badge?: string;
 }) {
-  const active = items.some((item) => isLinkActive(pathname, item.href));
+  const active = items.some((item) => item.href === activeHref);
 
   return (
     <div>
       <button
         type="button"
         onClick={onToggle}
-        className={`flex min-h-11 w-full items-center justify-between rounded-xl px-4 py-2.5 text-left text-sm font-semibold transition ${
+        className={`flex min-h-10 w-full items-center rounded-lg py-2 text-left text-sm font-medium transition ${compact ? "justify-center px-1" : "justify-between px-3"} ${
           active ? "agricore-nav-item-active" : "agricore-nav-item"
         }`}
         aria-expanded={open}
+        aria-label={label}
+        title={compact ? label : undefined}
       >
         <span className="flex min-w-0 items-center gap-3">
           <SidebarIcon name={icon} className="h-5 w-5 shrink-0" />
-          <span className="truncate">{label}</span>
-          {badge ? (
+          {!compact && <span className="truncate">{label}</span>}
+          {badge && !compact ? (
             <span className="rounded-full border border-emerald-300/30 bg-emerald-300/15 px-2 py-0.5 text-[9px] font-black uppercase tracking-wide text-emerald-100">
               {badge}
             </span>
           ) : null}
         </span>
 
-        <SidebarIcon
+        {!compact && <SidebarIcon
           name="chevron"
           className={`h-4 w-4 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
-        />
+        />}
       </button>
 
       {open ? (
         <div className="mt-1 space-y-1 pl-3">
           {items.map((item) => (
             <NavigationLink
-              key={item.name}
+              key={item.href}
               item={item}
-              isActive={isLinkActive(pathname, item.href)}
+              isActive={item.href === activeHref}
               isChild
               onNavigate={onNavigate}
             />
@@ -403,34 +332,33 @@ function NavigationLink({
   item,
   isActive,
   isChild = false,
+  compact = false,
   onNavigate,
 }: {
   item: NavigationItem | AdministrationItem;
   isActive: boolean;
   isChild?: boolean;
+  compact?: boolean;
   onNavigate?: () => void;
 }) {
   return (
     <Link
       href={item.href}
       onClick={onNavigate}
-      className={`flex min-h-11 items-center gap-3 rounded-xl py-2.5 text-sm font-semibold transition ${
-        isChild ? "px-3" : "px-4"
+      aria-current={isActive ? "page" : undefined}
+      title={compact ? item.name : undefined}
+      aria-label={item.name}
+      className={`flex min-h-10 items-center gap-3 rounded-lg py-2 text-sm font-medium transition ${
+        compact ? "justify-center px-1" : isChild ? "px-3" : "px-3"
       } ${isActive ? "agricore-nav-item-active" : "agricore-nav-item"}`}
     >
       <SidebarIcon name={item.icon} className="h-5 w-5 shrink-0" />
-      <span className="min-w-0 flex-1 truncate">{item.name}</span>
-      {typeof item.enquiryCount === "number" && item.enquiryCount > 0 ? (
+      {!compact && <span className="min-w-0 flex-1 truncate">{item.name}</span>}
+      {!compact && typeof item.enquiryCount === "number" && item.enquiryCount > 0 ? (
         <span aria-label={`${item.enquiryCount} new enquiries`} className="shrink-0 rounded-full bg-amber-300 px-2 py-0.5 text-xs font-bold text-slate-950">
           {item.enquiryCount > 99 ? "99+" : item.enquiryCount}
         </span>
       ) : null}
     </Link>
   );
-}
-
-export function isLinkActive(pathname: string, href: string) {
-  if (href === "/") return pathname === "/";
-  if (href === "/administration/finance") return pathname === href;
-  return pathname === href || pathname.startsWith(`${href}/`);
 }

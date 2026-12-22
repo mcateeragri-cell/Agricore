@@ -115,7 +115,7 @@ export default function MobileDrawer({
           />
         </div>
 
-        <NavigationMenu
+        <NavigationMenu mobile
           pathname={pathname}
           userState={userState}
           loading={loading}
