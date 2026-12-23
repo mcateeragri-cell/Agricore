@@ -1,0 +1,11 @@
+'use client';
+import {useEffect,useState} from 'react';
+import Link from 'next/link';
+type Programme={assignment_id:string;service_name:string;current_hours:number|null;next_service_hours:number|null;next_service_date:string|null;service_status:string;observedHours:number|null;observation:{remaining:number;status:string}|null};
+type Data={customerId:string|null;programmes:Programme[];limited:boolean};
+export default function ServiceInsights({machine}:{machine:string}){
+ const [data,setData]=useState<Data|null>(null),[error,setError]=useState(false);
+ useEffect(()=>{let active=true;setData(null);setError(false);fetch('/api/connect/service?machine='+encodeURIComponent(machine),{cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json();}).then(d=>{if(active)setData(d);}).catch(()=>{if(active)setError(true);});return()=>{active=false;};},[machine]);
+ const job=data?.customerId?'/jobs/new?'+new URLSearchParams({customerId:data.customerId,machineId:machine}).toString():null;
+ return <section className="rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3"><h3 className="font-semibold">Service readiness</h3><p className="text-xs text-slate-500">Existing service programmes compared with recent reported engine hours. Review readings before booking work; no machine hours are changed.</p>{error?<p role="alert">Service information unavailable.</p>:!data?<p>Loading service information…</p>:<>{data.limited&&<p>Showing first 100 assignments.</p>}{!data.programmes.length&&<p>No active service programmes assigned.</p>}{data.programmes.map(p=><div key={p.assignment_id} className="border-t pt-3 text-sm"><strong>{p.service_name}</strong><p>Programme status: {p.service_status.replace(/_/g,' ')} · Next service: {p.next_service_hours??'—'} h / {p.next_service_date??'—'}</p><p>Recorded machine hours: {p.current_hours??'—'} · Recent telemetry: {p.observedHours??'Unavailable or requires review'}</p>{p.observation&&<p>Telemetry hour assessment: {p.observation.status} ({p.observation.remaining.toFixed(1)} h remaining)</p>}</div>)}<div className="flex flex-wrap gap-3"><Link className="underline" href="/service-programmes">Manage service programmes</Link>{job&&<Link className="underline" href={job}>Review and create job</Link>}</div></>}</section>;
+}

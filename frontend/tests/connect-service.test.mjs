@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {observedHours,serviceObservation,numberOrNull} from '../lib/connect/service.ts';
+const now=Date.parse('2026-12-23T12:00:00Z');const s={engine_hours:500,recorded_at:new Date(now).toISOString(),networks:[{state:'online'}]};
+test('service hours reject stale, regressing and simulated readings',()=>{assert.equal(observedHours(s,490,now),500);assert.equal(observedHours(s,501,now),null);assert.equal(observedHours(s,490,now+86400001),null);assert.equal(observedHours({...s,networks:[{state:'simulated'}]},490,now),null);});
+test('service thresholds preserve zero and unknown baselines',()=>{assert.equal(numberOrNull(null),null);assert.equal(numberOrNull(''),null);assert.equal(observedHours(s,null,now),null);assert.deepEqual(serviceObservation(500,500,20),{remaining:0,status:'due'});assert.equal(serviceObservation(510,500,20).status,'due soon');assert.equal(serviceObservation(null,500,20),null);});

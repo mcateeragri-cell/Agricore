@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readPayload,telemetryRow,u64} from '../lib/connect/ingestion.ts';
+const now=Date.parse('2026-12-23T12:00:00Z');
+const sample={recorded_at:new Date(now).toISOString(),latitude:54,longitude:-6,rpm:0,networks:[1,2,3,4].map(channel=>({channel})),faults:[]};
+test('four independent channels and zero readings preserved',()=>{const row=telemetryRow(sample,now);assert.equal(row.rpm,0);assert.equal(row.networks.length,4);});
+test('reject duplicate or out-of-range channels',()=>{for(const channels of [[1,1],[0],[5],[1.5]])assert.throws(()=>telemetryRow({...sample,networks:channels.map(channel=>({channel}))},now));});
+test('reject malformed samples and timestamps',()=>{for(const patch of [{latitude:91},{rpm:'0'},{fuel_percent:101},{recorded_at:'2026-12-23'},{recorded_at:new Date(now+61000).toISOString()},{faults:[null]}])assert.throws(()=>telemetryRow({...sample,...patch},now));});
+test('uint64 boundary',()=>{assert.ok(u64('18446744073709551615'));for(const x of ['18446744073709551616','01',1,'-1'])assert.equal(u64(x),false);});
+test('bounded JSON rejects arrays, malformed JSON and multibyte oversize',async()=>{for(const body of ['[]','null','{'])await assert.rejects(readPayload(new Request('http://localhost',{method:'POST',body}),100),{status:400});await assert.rejects(readPayload(new Request('http://localhost',{method:'POST',body:JSON.stringify({x:'é'.repeat(20)})}),30),{status:413});});
+test('valid object body',async()=>assert.deepEqual(await readPayload(new Request('http://localhost',{method:'POST',body:'{"x":0}'}),100),{x:0}));
