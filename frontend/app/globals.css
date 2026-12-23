@@ -55,7 +55,7 @@ html[data-theme="light"] {
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme="light"]):where(:not([data-workspace-preset]), [data-workspace-preset="custom"]) {
     color-scheme: dark;
 
     --background: #06100c;
