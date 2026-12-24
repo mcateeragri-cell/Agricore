@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,createHash,sign} from 'node:crypto';
+import {parseManifest,matchesImage} from '../lib/connect/ota-manifest.ts';
+const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+const key=publicKey.export({type:'spki',format:'pem'}).toString();
+const image=Buffer.from([0xe9,1,2]);
+const meta=`7\n3\n${createHash('sha256').update(image).digest('hex')}\n`;
+const raw=meta+sign('sha256',Buffer.from(meta),privateKey).toString('hex');
+test('OTA verifies canonical signed metadata and exact image',()=>{const m=parseManifest(raw,key);assert.equal(m.release,7);assert.ok(matchesImage(image,m));assert.ok(!matchesImage(Buffer.from([0xe9,1,3]),m));});
+test('OTA rejects tampering, wrong key and trailing bytes',()=>{assert.throws(()=>parseManifest(raw.replace(/^7/,'8'),key));assert.throws(()=>parseManifest(raw));assert.throws(()=>parseManifest(raw+'\n',key));});

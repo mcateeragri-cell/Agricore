@@ -1,0 +1,2 @@
+# Preview 6: saved geofences
+Apply the included SQL only to an isolated staging database after review. One boundary per machine; administrators can replace it at the latest recorded GPS fix. No live notifications, background worker, or OTA changes. Historical transitions are calculated only from loaded fixes after the boundary was saved. Existing temporary radius analysis remains available. Verify branch isolation, save/reload, and denied writes before production. Rollback application files to checkpoint 0143518; leave the additive table intact to preserve saved boundaries.

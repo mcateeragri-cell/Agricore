@@ -9,11 +9,18 @@ export async function GET(request:NextRequest){
  const secret=process.env.CRON_SECRET;
  if(!secret||request.headers.get("authorization")!==`Bearer ${secret}`)return NextResponse.json({error:"Unauthorised"},{status:401});
  const admin=createSupabaseAdmin();
+ // Opt-in only after staging migration and permission review.
+ if(process.env.CONNECT_ALERTS_ENABLED === "true") {
+  const scan=await admin.rpc("agricore_connect_scan_offline");
+  if(scan.error) console.error("Connect offline scan failed",scan.error.code);
+  const service=await admin.rpc("agricore_connect_scan_service");
+  if(service.error) console.error("Connect service scan failed",service.error.code);
+ }
  const {data:events,error}=await admin.from("agricore_notification_events").select("id,company_id,branch_id,category,title,detail,created_at").gte("created_at",new Date(Date.now()-48*3600*1000).toISOString()).order("created_at",{ascending:true}).limit(100);
  if(error)return NextResponse.json({error:"Unable to load events"},{status:500});
  let sent=0,failed=0;
  for(const event of events??[]){
-  if(event.category==="customer_request") continue; // Until recipient permissions can be verified for scheduled delivery.
+  if(event.category==="customer_request" || event.category.startsWith("connect_")) continue; // Until recipient permissions can be verified for scheduled delivery.
   const {data:members}=await admin.from("company_member_roles").select("user_id,role").eq("company_id",event.company_id).in("role",["company_admin","administrator","service_manager","office"]);
   const {data:active}=await admin.from("company_members").select("user_id").eq("company_id",event.company_id).eq("is_active",true);
   const activeIds=new Set((active??[]).map(m=>m.user_id));

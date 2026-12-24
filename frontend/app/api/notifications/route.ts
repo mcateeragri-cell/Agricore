@@ -15,6 +15,9 @@ export async function GET() {
   if (error) return NextResponse.json({ error: "Notification database unavailable. Apply migration 005." }, { status: 503 });
   const visible = (events ?? []).filter(e => canSeeNotification(auth, e.category) && allowedBranch(auth, e.branch_id, e.category));
   const ids = visible.map(e => e.id);
+  const connectIds = visible.filter(e => e.category.startsWith("connect_")).map(e => e.id);
+  const links = connectIds.length ? await admin.from("connect_notification_links").select("event_id,machine_id").eq("company_id",auth.companyId).in("event_id",connectIds) : {data:[]};
+  const machineLinks = new Map((links.data??[]).map((r:{event_id:string;machine_id:string})=>[r.event_id,r.machine_id]));
   const hides = ids.length ? await admin.from("agricore_notification_hidden").select("event_id").eq("user_id", auth.userId).in("event_id", ids) : { data: [], error: null };
   if (hides.error) return NextResponse.json({ error: "Unable to load hidden notifications. Apply migration 007." }, { status: 503 });
   const hidden = new Set((hides.data ?? []).map(r => r.event_id));
@@ -22,7 +25,7 @@ export async function GET() {
   const reads = ids.length ? await admin.from("agricore_notification_reads").select("event_id").eq("user_id", auth.userId).in("event_id", ids) : { data: [], error: null };
   if (reads.error) return NextResponse.json({ error: "Unable to load notification state" }, { status: 500 });
   const seen = new Set((reads.data ?? []).map(r => r.event_id));
-  return NextResponse.json({ notifications: shown.map(e => ({ ...e, read: seen.has(e.id), href: e.category === "customer_request" ? "/jobs/requests" : e.category === "quote_response" ? "/quotes" : e.category === "website_enquiry" ? `/enquiries?notification=${e.source_id}` : `/operator-reports/${e.source_id}` })), unread: shown.filter(e => !seen.has(e.id)).length }, { headers: noCache });
+  return NextResponse.json({ notifications: shown.map(e => ({ ...e, read: seen.has(e.id), href: e.category.startsWith("connect_") ? (machineLinks.has(e.id) ? `/machines/connect/${machineLinks.get(e.id)}?tab=Diagnostics` : "/connect/devices") : e.category === "customer_request" ? "/jobs/requests" : e.category === "quote_response" ? "/quotes" : e.category === "website_enquiry" ? `/enquiries?notification=${e.source_id}` : `/operator-reports/${e.source_id}` })), unread: shown.filter(e => !seen.has(e.id)).length }, { headers: noCache });
 }
 export async function PATCH(request: NextRequest) {
   const auth = await getAuthenticatedUserContext();

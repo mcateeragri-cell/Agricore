@@ -1,0 +1,4 @@
+# Preview 9 — persistent fault transitions
+Apply only in staging after Preview 8 migration. Replaces its trigger function, not the trigger. Recent valid-clock new/updated/restored events open a fault; cleared events close it. Same physical key is serialized across boots. Older/equal timestamps cannot overwrite state. Old or unknown-clock records remain in history but do not notify or alter state. No historical backfill. State is last reported, not proof of current ECU condition. Existing device eligibility applies. No new UI, AI or geofence automation. SQL execution has not been tested.
+
+Staging checks: new event creates one notice; duplicate and reboot repeat do not; newer clear closes; subsequent newer new opens and notifies; older clear cannot close; separate CAN/ECU keys independent; simulated/disabled devices excluded; invalid clock retained in history only. Verify trigger errors do not interrupt ingestion.

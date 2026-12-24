@@ -49,6 +49,13 @@ export default function AiDiagnosticsClient() {
         const body = (await response.json()) as LoadResponse;
         if (!response.ok) throw new Error(body.error || "Unable to load AI diagnostics.");
         setMachines(body.machines ?? []);
+        const params = new URLSearchParams(window.location.search);
+        const requested = params.get("machine");
+        if (requested && body.machines?.some(m => m.id === requested)) {
+          setMachineId(requested);
+          const fault = params.get("fault")?.slice(0, 200);
+          if (fault) { setFaultCodes(fault); setSymptoms("Investigate the reported diagnostic fault. Confirm current machine condition before repair."); }
+        }
         setProviderConfigured(Boolean(body.providerConfigured));
         setModel(body.model ?? "");
       } catch (caught) {

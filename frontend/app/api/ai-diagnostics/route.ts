@@ -1,3 +1,4 @@
+import { connectAccess } from "@/lib/connect/access";
 import { requireApiModule } from "@/lib/modules/api-access";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -172,7 +173,22 @@ export async function POST(request: NextRequest) {
   const pastJobs = cachedContext.previousJobs ?? [];
   const customer = cachedContext.customer as any;
   const machineLabel = [machine.make, machine.model].filter(Boolean).join(" ") || "Unnamed machine";
+  let connectTelemetry: unknown = null;
+  try {
+    const c = await connectAccess();
+    if (c && c.auth.companyId === auth.companyId && c.machines.some(m => m.id === machineId)) {
+      const d = await c.db.from("connect_devices").select("id").eq("company_id",auth.companyId).eq("machine_id",machineId).eq("enabled",true).eq("is_simulated",false).maybeSingle();
+      if (!d.error && d.data) {
+        const [sample, faults] = await Promise.all([
+          c.db.from("connect_latest").select("recorded_at,rpm,engine_hours,coolant_c,fuel_percent,fuel_lph,adblue_percent,speed_kph").eq("device_id",d.data.id).maybeSingle(),
+          c.db.from("connect_fault_state").select("can_channel,ecu,spn,fmi,recorded_ms").eq("device_id",d.data.id).eq("active",true).order("recorded_ms",{ascending:false}).limit(30)
+        ]);
+        connectTelemetry = { latestSample: sample.error ? null : sample.data, reportedActiveFaults: faults.error ? null : faults.data, note: "Recorded observations only; verify timestamps, sensor accuracy and current machine state." };
+      }
+    }
+  } catch { /* Existing diagnostics remain available without Connect. */ }
   const contextPayload = {
+    connectTelemetry,
     machine: cachedContext.machine,
     symptoms,
     faultCodes,
